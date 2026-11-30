@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mvai"
+version = "0.1.0"
+description = "Quota-aware Multi-Vendor AI Orchestrator (Gemini + Claude Opus 5.5 + GPT/Codex)"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+mvai = "mvai.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["mvai*"]

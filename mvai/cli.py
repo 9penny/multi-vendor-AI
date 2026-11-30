@@ -1,0 +1,231 @@
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import json
+import os
+import sys
+from pathlib import Path
+from typing import Any
+
+from mvai.claude_bridge import dispatch_claude_ui
+from mvai.config import (
+    get_cache_dir,
+    get_claude_model,
+    get_config_dir,
+    get_quota_url,
+    load_quota_token,
+    load_urzon_api_key,
+    resolve_codex_bin,
+)
+from mvai.gpt_engine import run_gpt_critique, run_gpt_review
+from mvai.hook_gate import evaluate_pre_tool_use
+from mvai.quota import evaluate_claude_gate, evaluate_gpt_gate, fetch_quota_summary
+from mvai.receipts import ReceiptStore
+
+EXIT_QUOTA_CONFIRM = 20
+EXIT_ESCALATE_HUMAN = 3
+
+
+def _print_json(data: dict[str, Any]) -> None:
+    print(json.dumps(data, ensure_ascii=False, indent=2))
+
+
+def cmd_doctor(_args: argparse.Namespace) -> int:
+    cfg_dir = get_config_dir()
+    codex_bin = resolve_codex_bin()
+    has_q_tok = bool(load_quota_token())
+    has_urzon = bool(load_urzon_api_key())
+    has_ls = bool(os.getenv("ANTIGRAVITY_LS_ADDRESS") and os.getenv("ANTIGRAVITY_CSRF_TOKEN"))
+
+    quota_ok = False
+    quota_err = ""
+    claude_gate = None
+    gpt_gate = None
+    if has_q_tok:
+        try:
+            s = fetch_quota_summary()
+            quota_ok = True
+            claude_gate = dataclasses.asdict(evaluate_claude_gate(s))
+            gpt_gate = dataclasses.asdict(evaluate_gpt_gate(s, has_urzon_key=has_urzon))
+        except Exception as exc:
+            quota_err = str(exc)
+
+    report = {
+        "ok": bool(codex_bin and quota_ok),
+        "config_dir": str(cfg_dir),
+        "quota_endpoint": get_quota_url(),
+        "quota_token_present": has_q_tok,
+        "quota_probe_ok": quota_ok,
+        "quota_error": quota_err or None,
+        "codex_linux_bin": codex_bin,
+        "urzon_api_key_present": has_urzon,
+        "antigravity_ls_connected": has_ls,
+        "claude_default_model": get_claude_model(),
+        "claude_gate": claude_gate,
+        "gpt_gate": gpt_gate,
+    }
+    _print_json(report)
+    return 0 if report["ok"] else 1
+
+
+def cmd_quota(_args: argparse.Namespace) -> int:
+    summary = fetch_quota_summary()
+    has_urzon = bool(load_urzon_api_key())
+    c_gate = evaluate_claude_gate(summary)
+    g_gate = evaluate_gpt_gate(summary, has_urzon_key=has_urzon)
+
+    ag = summary.get("antigravity") or {}
+    out = {
+        "ok": True,
+        "cached_only": summary.get("cached_only", False),
+        "gemini": {
+            "5h_pct": (ag.get("gemini") or {}).get("best_5h_pct"),
+            "week_pct": (ag.get("gemini") or {}).get("best_week_pct"),
+        },
+        "claude_opus_gate": dataclasses.asdict(c_gate),
+        "gpt_codex_gate": dataclasses.asdict(g_gate),
+    }
+    _print_json(out)
+    return 0
+
+
+def cmd_review(args: argparse.Namespace) -> int:
+    repo_dir = Path(args.repo).resolve()
+    store = ReceiptStore(get_cache_dir())
+    res = run_gpt_review(
+        repo_dir=repo_dir,
+        store=store,
+        base_ref=args.base,
+        staged_only=args.staged,
+        requested_effort=args.effort,
+        escalate=args.escalate,
+        extra_focus=args.focus or "",
+        confirm_low_quota=args.confirm_low_quota,
+    )
+    _print_json(res)
+    if res.get("status") == "QUOTA_CONFIRM_REQUIRED":
+        return EXIT_QUOTA_CONFIRM
+    if res.get("verdict") == "BLOCK":
+        return 2
+    if res.get("verdict") in ("ESCALATE_TO_HUMAN", "INCOMPLETE_TRUNCATED_DIFF"):
+        return EXIT_ESCALATE_HUMAN
+    return 0
+
+
+def cmd_critique(args: argparse.Namespace) -> int:
+    repo_dir = Path(args.repo).resolve()
+    if args.file:
+        plan_text = Path(args.file).read_text(encoding="utf-8")
+    elif args.prompt:
+        plan_text = args.prompt
+    else:
+        plan_text = sys.stdin.read()
+
+    if not plan_text.strip():
+        raise SystemExit("mvai critique: empty plan input.")
+
+    res = run_gpt_critique(
+        plan_text=plan_text,
+        repo_dir=repo_dir,
+        effort=args.effort,
+        confirm_low_quota=args.confirm_low_quota,
+    )
+    _print_json(res)
+    if res.get("status") == "QUOTA_CONFIRM_REQUIRED":
+        return EXIT_QUOTA_CONFIRM
+    return 0
+
+
+def cmd_claude_ui(args: argparse.Namespace) -> int:
+    prompt_text = Path(args.prompt_file).read_text(encoding="utf-8") if args.prompt_file else (args.prompt or "")
+    if not prompt_text.strip():
+        prompt_text = sys.stdin.read()
+    if not prompt_text.strip():
+        raise SystemExit("mvai claude-ui: empty prompt.")
+
+    res = dispatch_claude_ui(
+        prompt=prompt_text,
+        mode=args.mode,
+        context_files=args.files or [],
+        workspace_dir=str(Path(args.workspace).resolve()),
+        model=args.model,
+        confirm_low_quota=args.confirm_low_quota,
+        wait=not args.no_wait,
+        timeout_sec=args.timeout,
+    )
+    _print_json(dataclasses.asdict(res))
+    if res.status == "QUOTA_CONFIRM_REQUIRED":
+        return EXIT_QUOTA_CONFIRM
+    return 0 if res.status in ("OK", "STARTED_ASYNC") else 1
+
+
+def cmd_hook_pre_tool(_args: argparse.Namespace) -> int:
+    try:
+        raw = sys.stdin.read()
+        payload = json.loads(raw) if raw.strip() else {}
+        store = ReceiptStore(get_cache_dir())
+        out = evaluate_pre_tool_use(payload if isinstance(payload, dict) else {}, store)
+    except Exception:
+        out = {"decision": "allow"}
+    sys.stdout.write(json.dumps(out, ensure_ascii=False) + "\n")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="mvai",
+        description="Multi-Vendor AI Orchestrator (Gemini Orchestrator + Claude UI Specialist + GPT/Codex Gatekeeper)",
+    )
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    p_doc = sub.add_parser("doctor", help="Check quota endpoint, Linux codex CLI, and Antigravity bridge health")
+    p_doc.set_defaults(func=cmd_doctor)
+
+    p_quota = sub.add_parser("quota", help="Query real-time quota status and 10% gate decisions")
+    p_quota.set_defaults(func=cmd_quota)
+
+    p_rev = sub.add_parser("review", help="Run adversarial read-only GPT code review with 2-round circuit breaker")
+    p_rev.add_argument("--repo", default=".", help="Target Git repository root (default: current directory)")
+    p_rev.add_argument("--base", default=None, help="Optional base branch/ref to diff against")
+    p_rev.add_argument("--staged", action="store_true", help="Audit staged index (`git diff --cached`) specifically")
+    p_rev.add_argument("--effort", choices=["auto", "medium", "high", "xhigh"], default="auto")
+    p_rev.add_argument("--escalate", action="store_true", help="Escalate to xhigh reasoning")
+    p_rev.add_argument("--focus", default="", help="Extra domain focus instructions for the auditor")
+    p_rev.add_argument("--confirm-low-quota", action="store_true", help="Proceed only after user explicitly approves <=10% quota")
+    p_rev.set_defaults(func=cmd_review)
+
+    p_crit = sub.add_parser("critique", help="Run GPT architecture / plan critique prior to coding")
+    p_crit.add_argument("--repo", default=".", help="Workspace directory context")
+    p_crit.add_argument("--file", default=None, help="Markdown/text file containing the proposed plan")
+    p_crit.add_argument("--prompt", default=None, help="Inline plan text to critique")
+    p_crit.add_argument("--effort", choices=["medium", "high", "xhigh"], default="high")
+    p_crit.add_argument("--confirm-low-quota", action="store_true")
+    p_crit.set_defaults(func=cmd_critique)
+
+    p_cl = sub.add_parser("claude-ui", help="Dispatch distilled frontend/aesthetic task to Claude Opus 5.5 (10% quota gated)")
+    p_cl.add_argument("--mode", choices=["anchor", "component", "polish"], default="component", help="anchor=DESIGN.md+exemplar; component/polish=targeted UI")
+    p_cl.add_argument("--workspace", default=".", help="Target workspace root")
+    p_cl.add_argument("--files", nargs="*", default=[], help="Pre-distilled list of relevant files for Claude")
+    p_cl.add_argument("--prompt", default=None, help="Distilled frontend design brief")
+    p_cl.add_argument("--prompt-file", default=None, help="File containing frontend design brief")
+    p_cl.add_argument("--model", default=None, help="Override Antigravity Claude model ID (default: claude-opus-5-5-medium)")
+    p_cl.add_argument("--timeout", type=int, default=300, help="Max seconds to wait for completion")
+    p_cl.add_argument("--no-wait", action="store_true", help="Return immediately after spawning child conversation")
+    p_cl.add_argument("--confirm-low-quota", action="store_true", help="Proceed only after user explicitly approves <=10% quota")
+    p_cl.set_defaults(func=cmd_claude_ui)
+
+    p_hk = sub.add_parser("hook-pre-tool", help="Internal handler for Antigravity PreToolUse hooks.json")
+    p_hk.set_defaults(func=cmd_hook_pre_tool)
+
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    return int(args.func(args))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

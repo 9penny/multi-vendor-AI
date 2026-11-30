@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ -n "${MVAI_CODEX_BIN:-}" && -x "${MVAI_CODEX_BIN}" ]]; then
+  exec "${MVAI_CODEX_BIN}" "$@"
+fi
+
+best="$(ls -1d "$HOME"/.vscode-server/extensions/openai.chatgpt-*/bin/linux-*/codex "$HOME"/.antigravity-server/extensions/openai.chatgpt-*/bin/linux-*/codex 2>/dev/null | sort -V | tail -n 1 || true)"
+if [[ -n "$best" && -x "$best" ]]; then
+  exec "$best" "$@"
+fi
+
+echo "codex-linux: native Linux codex binary not found" >&2
+exit 127

@@ -1,0 +1,110 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import tempfile
+import time
+from pathlib import Path
+from typing import Any
+
+
+class ReceiptStore:
+    """Tracks per-repo GPT review rounds, 2-round circuit breakers, and commit receipts."""
+
+    def __init__(self, cache_dir: Path) -> None:
+        self.receipts_dir = cache_dir / "receipts"
+
+    def _path_for_repo(self, repo_dir: Path) -> Path:
+        canonical = str(repo_dir.resolve())
+        digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+        return self.receipts_dir / f"{digest}.json"
+
+    def load(self, repo_dir: Path) -> dict[str, Any]:
+        path = self._path_for_repo(repo_dir)
+        if not path.is_file():
+            return {}
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
+
+    def _save(self, repo_dir: Path, payload: dict[str, Any]) -> None:
+        self.receipts_dir.mkdir(parents=True, exist_ok=True)
+        path = self._path_for_repo(repo_dir)
+        fd, tmp = tempfile.mkstemp(dir=str(self.receipts_dir), prefix=".tmp_rcpt_")
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as fp:
+                json.dump(payload, fp, ensure_ascii=False, indent=2)
+                fp.flush()
+            os.replace(tmp, path)
+        except Exception:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+
+    def record_review(
+        self,
+        repo_dir: Path,
+        diff_hash: str,
+        findings: list[dict[str, Any]],
+        max_rounds: int = 2,
+        approve_allowed: bool = True,
+    ) -> dict[str, Any]:
+        now = int(time.time())
+        prev = self.load(repo_dir)
+
+        blocking = [f for f in findings if str(f.get("severity") or "").upper() in ("P0", "P1")]
+        nits = [f for f in findings if str(f.get("severity") or "").upper() == "P2"]
+
+        if not blocking:
+            if not approve_allowed or not diff_hash:
+                verdict = "INCOMPLETE_TRUNCATED_DIFF"
+                approved_hash: str | None = None
+            else:
+                verdict = "PASS_WITH_NITS" if nits else "PASS"
+                approved_hash = diff_hash
+            record = {
+                "repo": str(repo_dir.resolve()),
+                "verdict": verdict,
+                "round": 0,
+                "last_diff_hash": diff_hash,
+                "approved_diff_hash": approved_hash,
+                "blocking_count": 0,
+                "nit_count": len(nits),
+                "updated_at": now,
+            }
+            self._save(repo_dir, record)
+            return record
+
+        # Reset round count if the previous review session is stale (> 2 hours old)
+        prev_round = int(prev.get("round") or 0)
+        if now - int(prev.get("updated_at") or 0) > 7200:
+            prev_round = 0
+        current_round = prev_round + 1
+
+        # Never auto-approve unresolved P0/P1 defects; ESCALATE_TO_HUMAN halts agent churn and awaits human decision
+        verdict = "ESCALATE_TO_HUMAN" if current_round >= max_rounds else "BLOCK"
+        record = {
+            "repo": str(repo_dir.resolve()),
+            "verdict": verdict,
+            "round": current_round,
+            "last_diff_hash": diff_hash,
+            "approved_diff_hash": None,
+            "blocking_count": len(blocking),
+            "nit_count": len(nits),
+            "updated_at": now,
+        }
+        self._save(repo_dir, record)
+        return record
+
+    def has_valid_receipt(self, repo_dir: Path, diff_hash: str) -> bool:
+        if not isinstance(diff_hash, str) or not diff_hash.strip():
+            return False
+        rec = self.load(repo_dir)
+        approved = rec.get("approved_diff_hash")
+        return isinstance(approved, str) and bool(approved) and approved == diff_hash

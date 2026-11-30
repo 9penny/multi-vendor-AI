@@ -1,0 +1,336 @@
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from mvai.claude_bridge import ClaudeDispatchResult, dispatch_claude_ui
+from mvai.gpt_engine import (
+    REVIEW_JSON_SCHEMA,
+    DiffProfile,
+    _invoke_codex_structured,
+    choose_reasoning_effort,
+    profile_git_diff,
+    run_gpt_review,
+)
+from mvai.hook_gate import evaluate_pre_tool_use
+from mvai.quota import evaluate_claude_gate, evaluate_gpt_gate
+from mvai.receipts import ReceiptStore
+
+
+def _sample_summary(
+    claude_5h: float | None = 85.0,
+    claude_wk: float | None = 72.0,
+    claude_blocked: bool = False,
+    codex_5h: float | None = None,
+    codex_wk: float | None = 90.0,
+    codex_avail: bool = True,
+) -> dict:
+    return {
+        "ok": True,
+        "antigravity": {
+            "gemini": {"any_available": True, "blocked": False, "best_5h_pct": 95.0, "best_week_pct": 90.0},
+            "claude_gpt": {
+                "any_available": not claude_blocked,
+                "blocked": claude_blocked,
+                "best_5h_pct": claude_5h,
+                "best_week_pct": claude_wk,
+                "reset_5h_in_min": 120,
+                "reset_week_in_min": 2400,
+            },
+        },
+        "codex": {
+            "healthy_count": 1 if codex_avail else 0,
+            "any_available": codex_avail,
+            "best_5h_pct": codex_5h,
+            "best_week_pct": codex_wk,
+            "best_code_review_5h_pct": None,
+        },
+    }
+
+
+class QuotaPolicyTests(unittest.TestCase):
+    def test_claude_gate_allows_when_both_windows_above_10_pct(self) -> None:
+        decision = evaluate_claude_gate(_sample_summary(claude_5h=85.0, claude_wk=10.5))
+        self.assertTrue(decision.allowed)
+        self.assertFalse(decision.requires_user_confirm)
+
+    def test_claude_gate_blocks_for_confirmation_when_5h_or_weekly_at_or_below_10_pct(self) -> None:
+        d_5h = evaluate_claude_gate(_sample_summary(claude_5h=10.0, claude_wk=80.0))
+        self.assertFalse(d_5h.allowed)
+        self.assertTrue(d_5h.requires_user_confirm)
+        self.assertIn("10", d_5h.reason)
+
+        d_wk = evaluate_claude_gate(_sample_summary(claude_5h=90.0, claude_wk=9.5))
+        self.assertFalse(d_wk.allowed)
+        self.assertTrue(d_wk.requires_user_confirm)
+
+    def test_gpt_gate_handles_null_5h_prolite_and_only_prompts_when_both_channels_low(self) -> None:
+        # Codex prolite has null 5h and 90% weekly -> allowed even without urzon API key
+        d_ok = evaluate_gpt_gate(_sample_summary(codex_5h=None, codex_wk=90.0), has_urzon_key=False)
+        self.assertTrue(d_ok.allowed)
+        self.assertEqual(d_ok.preferred_channel, "codex-cli")
+
+        # Codex at 8%, but urzon API key + healthy CPA pool available -> silent failover, no user interruption!
+        d_failover = evaluate_gpt_gate(
+            _sample_summary(codex_5h=8.0, codex_wk=50.0, codex_avail=True),
+            has_urzon_key=True,
+            urzon_pool_healthy=True,
+        )
+        self.assertTrue(d_failover.allowed)
+        self.assertFalse(d_failover.requires_user_confirm)
+        self.assertEqual(d_failover.preferred_channel, "urzon-api")
+
+        # Both Codex <= 10% AND fallback unavailable/<= 10% -> notify user!
+        d_both_low = evaluate_gpt_gate(
+            _sample_summary(codex_5h=None, codex_wk=8.0, codex_avail=True),
+            has_urzon_key=False,
+        )
+        self.assertFalse(d_both_low.allowed)
+        self.assertTrue(d_both_low.requires_user_confirm)
+
+
+class EscalationAndReceiptTests(unittest.TestCase):
+    def test_dynamic_reasoning_effort_scales_by_diff_complexity(self) -> None:
+        small = DiffProfile(code_files=1, total_files=1, changed_lines=25, touches_sensitive_path=False)
+        self.assertEqual(choose_reasoning_effort(small), "medium")
+
+        multi = DiffProfile(code_files=3, total_files=3, changed_lines=40, touches_sensitive_path=False)
+        self.assertEqual(choose_reasoning_effort(multi), "high")
+
+        sensitive = DiffProfile(code_files=1, total_files=1, changed_lines=12, touches_sensitive_path=True)
+        self.assertEqual(choose_reasoning_effort(sensitive), "high")
+
+        self.assertEqual(choose_reasoning_effort(small, escalate=True), "xhigh")
+
+    def test_receipt_store_enforces_two_round_circuit_breaker_and_ignores_p2_nits(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = ReceiptStore(Path(tmp))
+            repo = Path("/tmp/fake-repo")
+
+            # Round 1 with P1 bug -> blocks, does NOT mark approved
+            r1 = store.record_review(
+                repo,
+                diff_hash="diff-a",
+                findings=[{"severity": "P1", "file": "a.py", "line": 10, "title": "Race", "detail": "x", "fix_hint": "y"}],
+            )
+            self.assertEqual(r1["verdict"], "BLOCK")
+            self.assertEqual(r1["round"], 1)
+            self.assertFalse(store.has_valid_receipt(repo, "diff-a"))
+
+            # Round 2 still has P1 bug -> triggers 2-round circuit breaker ESCALATE_TO_HUMAN and keeps diff UNAPPROVED until human decides!
+            r2 = store.record_review(
+                repo,
+                diff_hash="diff-b",
+                findings=[{"severity": "P1", "file": "a.py", "line": 12, "title": "Still tricky", "detail": "x", "fix_hint": "y"}],
+            )
+            self.assertEqual(r2["verdict"], "ESCALATE_TO_HUMAN")
+            self.assertEqual(r2["round"], 2)
+            self.assertFalse(store.has_valid_receipt(repo, "diff-b"))
+            self.assertFalse(store.has_valid_receipt(repo, ""))
+
+            # Reset / fresh task with only P2 nit -> PASS_WITH_NITS immediately stamps receipt and resets round counter!
+            r_pass = store.record_review(
+                repo,
+                diff_hash="diff-c",
+                findings=[{"severity": "P2", "file": "a.py", "line": 1, "title": "Naming nit", "detail": "x", "fix_hint": "y"}],
+            )
+            self.assertEqual(r_pass["verdict"], "PASS_WITH_NITS")
+            self.assertEqual(r_pass["round"], 0)
+            self.assertTrue(store.has_valid_receipt(repo, "diff-c"))
+
+
+class HookGateTests(unittest.TestCase):
+    def _init_git_repo(self, root: Path) -> None:
+        subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True)
+        subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True)
+        (root / "README.md").write_text("# Demo\n", encoding="utf-8")
+        (root / "app.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+        (root / "service.py").write_text("def run():\n    return 1\n", encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=root, check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=root, check=True)
+
+    def test_hook_fast_allows_non_commit_and_small_changes_but_blocks_unreviewed_multi_file_commit(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            cache = Path(tmp) / "cache"
+            root.mkdir()
+            self._init_git_repo(root)
+            store = ReceiptStore(cache)
+
+            # 1. Non-commit command -> immediate allow
+            res_ls = evaluate_pre_tool_use(
+                {"cwd": str(root), "toolCall": {"name": "run_command", "args": {"CommandLine": "pytest -q"}}},
+                store,
+            )
+            self.assertEqual(res_ls["decision"], "allow")
+
+            # 2. Docs-only edit -> allow git commit without review
+            (root / "README.md").write_text("# Updated\nMore docs\n", encoding="utf-8")
+            subprocess.run(["git", "add", "README.md"], cwd=root, check=True)
+            res_doc = evaluate_pre_tool_use(
+                {"cwd": str(root), "toolCall": {"name": "run_command", "args": {"CommandLine": "git commit -m 'docs'"}}},
+                store,
+            )
+            self.assertEqual(res_doc["decision"], "allow")
+
+            # 3. Multi-file code edit without receipt -> deny git commit!
+            (root / "app.py").write_text("def add(a, b):\n    return a + b + 1\n", encoding="utf-8")
+            (root / "service.py").write_text("def run():\n    return 2\n", encoding="utf-8")
+            subprocess.run(["git", "add", "app.py", "service.py"], cwd=root, check=True)
+
+            res_block = evaluate_pre_tool_use(
+                {"cwd": str(root), "toolCall": {"name": "run_command", "args": {"CommandLine": "git commit -m 'feat'"}}},
+                store,
+            )
+            self.assertEqual(res_block["decision"], "deny")
+            self.assertIn("mvai review", res_block["reason"])
+
+            # 4. Stamp receipt for current staged diff -> allow git commit EVEN with parens and semicolons in message!
+            prof = profile_git_diff(root, staged_only=True)
+            store.record_review(root, diff_hash=prof.diff_hash, findings=[])
+            res_after = evaluate_pre_tool_use(
+                {
+                    "cwd": str(root),
+                    "toolCall": {
+                        "name": "run_command",
+                        "args": {"CommandLine": 'git commit -m "feat(mvai): fix parse(); ship it"'},
+                    },
+                },
+                store,
+            )
+            self.assertEqual(res_after["decision"], "allow")
+
+            # 5. Combined `-am` or `git -C <dir> add . && git -C <dir> commit` -> MUST block!
+            (root / "app.py").write_text("def add(a, b):\n    return a + b + 99\n", encoding="utf-8")
+            res_cd_am = evaluate_pre_tool_use(
+                {
+                    "cwd": "/tmp",
+                    "toolCall": {
+                        "name": "run_command",
+                        "args": {"CommandLine": f"cd {root} && git commit -am 'sneaky'"},
+                    },
+                },
+                store,
+            )
+            self.assertEqual(res_cd_am["decision"], "deny")
+
+            res_dash_c_add = evaluate_pre_tool_use(
+                {
+                    "cwd": "/tmp",
+                    "toolCall": {
+                        "name": "run_command",
+                        "args": {"CommandLine": f"git -C {root} add . && git -C {root} commit -m 'sneaky2'"},
+                    },
+                },
+                store,
+            )
+            self.assertEqual(res_dash_c_add["decision"], "deny")
+
+    def test_untracked_symlink_never_dereferences_external_secret(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            secret_file = Path(tmp) / "top_secret.txt"
+            secret_file.write_text("SUPER_SECRET_PRIVATE_KEY_999", encoding="utf-8")
+            repo = Path(tmp) / "repo"
+            repo.mkdir()
+            self._init_git_repo(repo)
+            os.symlink(secret_file, repo / "leak_link.py")
+
+            prof = profile_git_diff(repo, staged_only=False)
+            self.assertNotIn("SUPER_SECRET_PRIVATE_KEY_999", prof.diff_text)
+            self.assertIn("new file mode 120000", prof.diff_text)
+
+
+class ClaudeBridgeAndGptFailoverTests(unittest.TestCase):
+    def test_claude_dispatch_stops_when_quota_low_unless_confirmed(self) -> None:
+        low_summary = _sample_summary(claude_5h=9.0, claude_wk=80.0)
+        res = dispatch_claude_ui(
+            prompt="Design button",
+            quota_summary=low_summary,
+            confirm_low_quota=False,
+        )
+        self.assertEqual(res.status, "QUOTA_CONFIRM_REQUIRED")
+        self.assertIsNone(res.conversation_id)
+
+    def test_gpt_review_automatically_fails_over_to_urzon_api_when_codex_cli_errors(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            cache = Path(tmp) / "cache"
+            root.mkdir()
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+            subprocess.run(["git", "config", "user.email", "t@e.com"], cwd=root, check=True)
+            subprocess.run(["git", "config", "user.name", "T"], cwd=root, check=True)
+            (root / "x.py").write_text("x = 1\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=root, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=root, check=True)
+            (root / "x.py").write_text("x = 2\n", encoding="utf-8")
+
+            store = ReceiptStore(cache)
+            with patch("mvai.gpt_engine._invoke_codex_structured", side_effect=RuntimeError("codex rate limit")), patch(
+                "mvai.gpt_engine._invoke_urzon_structured",
+                return_value={"summary": "Looks clean", "findings": []},
+            ) as mock_urzon:
+                out = run_gpt_review(
+                    repo_dir=root,
+                    store=store,
+                    quota_summary=_sample_summary(codex_5h=None, codex_wk=80.0),
+                    urzon_api_key="sk-fake",
+                )
+            self.assertEqual(out["channel_used"], "urzon-api")
+            self.assertEqual(out["verdict"], "PASS")
+            mock_urzon.assert_called_once()
+
+    def test_invoke_codex_never_inherits_open_parent_stdin(self) -> None:
+        captured_kwargs: dict = {}
+
+        def fake_run(cmd, **kwargs):
+            captured_kwargs.update(kwargs)
+            out_idx = cmd.index("-o") + 1
+            Path(cmd[out_idx]).write_text('{"summary":"ok","findings":[]}', encoding="utf-8")
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        with patch("mvai.gpt_engine.resolve_codex_bin", return_value="/usr/bin/true"), patch(
+            "mvai.gpt_engine.subprocess.run", side_effect=fake_run
+        ):
+            res = _invoke_codex_structured(Path("."), "Audit", REVIEW_JSON_SCHEMA, effort="medium")
+        self.assertEqual(res["summary"], "ok")
+        # Either stdin is DEVNULL or explicit `input` string is provided (which closes pipe after write)
+        self.assertTrue(
+            captured_kwargs.get("stdin") == subprocess.DEVNULL or captured_kwargs.get("input") is not None,
+            f"Expected closed stdin or explicit input, got {captured_kwargs}",
+        )
+
+    def test_malformed_api_review_payload_is_rejected_not_treated_as_pass(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            cache = Path(tmp) / "cache"
+            root.mkdir()
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+            subprocess.run(["git", "config", "user.email", "t@e.com"], cwd=root, check=True)
+            subprocess.run(["git", "config", "user.name", "T"], cwd=root, check=True)
+            (root / "x.py").write_text("x = 1\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=root, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=root, check=True)
+            (root / "x.py").write_text("x = 2\n", encoding="utf-8")
+
+            store = ReceiptStore(cache)
+            with patch("mvai.gpt_engine._invoke_codex_structured", side_effect=RuntimeError("offline")), patch(
+                "mvai.gpt_engine._invoke_urzon_structured",
+                return_value={"summary": "Oops missing findings key"},
+            ):
+                with self.assertRaises(RuntimeError):
+                    run_gpt_review(
+                        repo_dir=root,
+                        store=store,
+                        quota_summary=_sample_summary(codex_5h=None, codex_wk=80.0),
+                        urzon_api_key="sk-fake",
+                    )
+
+
+if __name__ == "__main__":
+    unittest.main()

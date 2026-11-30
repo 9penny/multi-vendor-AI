@@ -90,22 +90,48 @@ def cmd_quota(_args: argparse.Namespace) -> int:
     return 0
 
 
-def _arm_current_session(store: ReceiptStore) -> None:
-    store.arm_conversation(os.getenv("ANTIGRAVITY_CONVERSATION_ID"))
-
-
 def cmd_arm(_args: argparse.Namespace) -> int:
     store = ReceiptStore(get_cache_dir())
     cid = os.getenv("ANTIGRAVITY_CONVERSATION_ID", "").strip()
-    store.arm_conversation(cid)
-    _print_json({"ok": True, "armed_conversation_id": cid or None})
+    if not store.arm_conversation(cid):
+        _print_json({"ok": False, "error": "ANTIGRAVITY_CONVERSATION_ID is not set in current environment."})
+        return 1
+    _print_json({"ok": True, "armed": True, "conversation_id": cid})
+    return 0
+
+
+def cmd_disarm(args: argparse.Namespace) -> int:
+    store = ReceiptStore(get_cache_dir())
+    cid = os.getenv("ANTIGRAVITY_CONVERSATION_ID", "").strip()
+    was_armed = store.disarm_conversation(cid) if cid else False
+    if args.reset_repo:
+        store.reset_escalation(Path(args.reset_repo).resolve())
+    _print_json({"ok": True, "armed": False, "was_armed": was_armed, "conversation_id": cid or None})
+    return 0
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    store = ReceiptStore(get_cache_dir())
+    cid = os.getenv("ANTIGRAVITY_CONVERSATION_ID", "").strip()
+    repo_dir = Path(args.repo).resolve()
+    _print_json(
+        {
+            "ok": True,
+            "conversation_id": cid or None,
+            "session_armed": store.is_conversation_armed(cid),
+            "repo": str(repo_dir),
+            "repo_enforce_file": (repo_dir / ".mvai-enforce").exists(),
+            "last_receipt": store.load(repo_dir) or None,
+        }
+    )
     return 0
 
 
 def cmd_review(args: argparse.Namespace) -> int:
     repo_dir = Path(args.repo).resolve()
     store = ReceiptStore(get_cache_dir())
-    _arm_current_session(store)
+    if args.reset_rounds:
+        store.reset_escalation(repo_dir)
     res = run_gpt_review(
         repo_dir=repo_dir,
         store=store,
@@ -127,7 +153,6 @@ def cmd_review(args: argparse.Namespace) -> int:
 
 
 def cmd_critique(args: argparse.Namespace) -> int:
-    _arm_current_session(ReceiptStore(get_cache_dir()))
     repo_dir = Path(args.repo).resolve()
     if args.file:
         plan_text = Path(args.file).read_text(encoding="utf-8")
@@ -152,7 +177,6 @@ def cmd_critique(args: argparse.Namespace) -> int:
 
 
 def cmd_claude_ui(args: argparse.Namespace) -> int:
-    _arm_current_session(ReceiptStore(get_cache_dir()))
     prompt_text = Path(args.prompt_file).read_text(encoding="utf-8") if args.prompt_file else (args.prompt or "")
     if not prompt_text.strip():
         prompt_text = sys.stdin.read()
@@ -176,13 +200,22 @@ def cmd_claude_ui(args: argparse.Namespace) -> int:
 
 
 def cmd_hook_pre_tool(_args: argparse.Namespace) -> int:
+    raw = sys.stdin.read()
     try:
-        raw = sys.stdin.read()
         payload = json.loads(raw) if raw.strip() else {}
+    except Exception:
+        sys.stdout.write(json.dumps({"decision": "allow"}) + "\n")
+        return 0
+    try:
         store = ReceiptStore(get_cache_dir())
         out = evaluate_pre_tool_use(payload if isinstance(payload, dict) else {}, store)
-    except Exception:
-        out = {"decision": "allow"}
+    except Exception as exc:
+        # Fail-closed only if session was explicitly armed; otherwise fail-open so normal work never bricks
+        cid = str((payload if isinstance(payload, dict) else {}).get("conversationId") or "").strip()
+        if cid and ReceiptStore(get_cache_dir()).is_conversation_armed(cid):
+            out = {"decision": "deny", "reason": f"mvai commit gate internal error: {exc}"}
+        else:
+            out = {"decision": "allow"}
     sys.stdout.write(json.dumps(out, ensure_ascii=False) + "\n")
     return 0
 
@@ -197,8 +230,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_doc = sub.add_parser("doctor", help="Check quota endpoint, Linux codex CLI, and Antigravity bridge health")
     p_doc.set_defaults(func=cmd_doctor)
 
-    p_arm = sub.add_parser("arm", help="Arm commit-review enforcement for the active Antigravity conversation")
+    p_arm = sub.add_parser("arm", help="Explicitly arm commit-review enforcement for the active Antigravity conversation")
     p_arm.set_defaults(func=cmd_arm)
+
+    p_disarm = sub.add_parser("disarm", help="Disarm commit-review enforcement for the active Antigravity conversation")
+    p_disarm.add_argument("--reset-repo", default=None, help="Optionally reset sticky ESCALATE_TO_HUMAN state for repo")
+    p_disarm.set_defaults(func=cmd_disarm)
+
+    p_st = sub.add_parser("status", help="Inspect current session arming state and latest repo review receipt")
+    p_st.add_argument("--repo", default=".", help="Target repository directory")
+    p_st.set_defaults(func=cmd_status)
 
     p_quota = sub.add_parser("quota", help="Query real-time quota status and 10% gate decisions")
     p_quota.set_defaults(func=cmd_quota)
@@ -209,6 +250,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_rev.add_argument("--staged", action="store_true", help="Audit staged index (`git diff --cached`) specifically")
     p_rev.add_argument("--effort", choices=["auto", "medium", "high", "xhigh"], default="auto")
     p_rev.add_argument("--escalate", action="store_true", help="Escalate to xhigh reasoning")
+    p_rev.add_argument("--reset-rounds", action="store_true", help="Reset prior sticky escalation state after human approval")
     p_rev.add_argument("--focus", default="", help="Extra domain focus instructions for the auditor")
     p_rev.add_argument("--confirm-low-quota", action="store_true", help="Proceed only after user explicitly approves <=10% quota")
     p_rev.set_defaults(func=cmd_review)
@@ -222,7 +264,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_crit.set_defaults(func=cmd_critique)
 
     p_cl = sub.add_parser("claude-ui", help="Dispatch distilled frontend/aesthetic task to Claude Opus 5.5 (10% quota gated)")
-    p_cl.add_argument("--mode", choices=["anchor", "component", "polish"], default="component", help="anchor=DESIGN.md+exemplar; component/polish=targeted UI")
+    p_cl.add_argument(
+        "--mode",
+        choices=["anchor", "component", "polish", "review"],
+        default="component",
+        help="anchor=DESIGN.md+tokens.css+exemplar; component/polish=targeted UI; review=strict read-only design critique",
+    )
     p_cl.add_argument("--workspace", default=".", help="Target workspace root")
     p_cl.add_argument("--files", nargs="*", default=[], help="Pre-distilled list of relevant files for Claude")
     p_cl.add_argument("--prompt", default=None, help="Distilled frontend design brief")

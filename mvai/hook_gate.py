@@ -289,9 +289,9 @@ def _extract_commit_invocations(cmd_line: str, initial_cwd: Path) -> tuple[list[
 
 
 def _is_trivial_profile(prof: Any) -> bool:
-    return prof.code_files == 0 or (
-        prof.code_files == 1 and prof.changed_lines < 40 and not prof.touches_sensitive_path
-    )
+    if prof.touches_sensitive_path:
+        return False
+    return prof.code_files == 0 or (prof.code_files == 1 and prof.changed_lines < 40)
 
 
 def evaluate_pre_tool_use(payload: dict[str, Any], store: ReceiptStore) -> dict[str, Any]:

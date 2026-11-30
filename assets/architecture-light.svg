@@ -1,0 +1,305 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 840" width="1120" height="840" role="img" aria-labelledby="mvai-title mvai-desc">
+  <title id="mvai-title">mvai 跨品牌多模型按需编排架构 (v0.2)</title>
+  <desc id="mvai-desc">展示普通指令直通快车道与显式点名多模型编排：Gemini 4 主力总控、Claude Opus 5.5 视觉锚点、GPT/Codex 只读审计，以及 cpa-quota 水位探针、2轮熔断器、会话门禁与人类最终裁决节点。</desc>
+
+  <defs>
+    <style>
+      .f-sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", "Droid Sans Fallback", "SimHei", sans-serif; }
+      .f-mono { font-family: "JetBrains Mono", "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace; }
+
+      /* Strict 4-Step Integer Type Scale (24 / 16 / 13 / 12 — minimum 12px) */
+      .t-24 { font-size: 24px; font-weight: 700; letter-spacing: 0.2px; }
+      .t-16 { font-size: 16px; font-weight: 700; }
+      .t-13 { font-size: 13px; font-weight: 400; }
+      .t-13b { font-size: 13px; font-weight: 600; }
+      .t-12 { font-size: 12px; font-weight: 500; }
+      .t-12b { font-size: 12px; font-weight: 700; }
+      .t-sec { font-size: 12px; font-weight: 700; letter-spacing: 1px; }
+
+      /* Default Dark Theme (WCAG AA >= 4.5:1 verified) */
+      .canvas { fill: #0B1120; }
+      .canvas-border { fill: none; stroke: #1E293B; stroke-width: 1.5; }
+      .divider { stroke: #1E293B; stroke-width: 1; }
+      .grid-line { fill: none; stroke: #1E293B; stroke-width: 0.6; stroke-opacity: 0.5; }
+
+      .ink-1 { fill: #F8FAFC; }
+      .ink-2 { fill: #CBD5E1; }
+      .ink-3 { fill: #94A3B8; }
+
+      /* Neutral Guardrail / Entry Cards (Distinct from Vendor Brand Colors) */
+      .card-neutral { fill: #111827; stroke: #475569; stroke-width: 1.3; }
+      .card-optin { fill: #151F32; stroke: #94A3B8; stroke-width: 1.5; }
+      .card-human { fill: #1E1B2E; stroke: #A78BFA; stroke-width: 1.5; }
+      .pill-neutral { fill: #1E293B; stroke: #475569; stroke-width: 1; }
+      .pill-human { fill: #2E1065; stroke: #8B5CF6; stroke-width: 1; }
+      .ink-human { fill: #DDD6FE; }
+
+      /* Brand 1: Claude Opus 5.5 (Terracotta Orange — Exclusive) */
+      .card-claude { fill: #1F1410; stroke: #FB923C; stroke-width: 1.8; }
+      .subbox-claude { fill: #170F0C; stroke: #7C2D12; stroke-width: 1; }
+      .pill-claude { fill: #431407; stroke: #EA580C; stroke-width: 1; }
+      .ink-claude { fill: #FDBA74; }
+      .rule-claude { stroke: #431407; stroke-width: 1; }
+
+      /* Brand 2: Gemini 4 (Sky Blue — Exclusive) */
+      .card-gemini { fill: #0D1F33; stroke: #38BDF8; stroke-width: 2; }
+      .subbox-gemini { fill: #091726; stroke: #0369A1; stroke-width: 1; }
+      .pill-gemini { fill: #082F49; stroke: #0284C7; stroke-width: 1; }
+      .ink-gemini { fill: #7DD3FC; }
+      .rule-gemini { stroke: #0C4A6E; stroke-width: 1; }
+
+      /* Brand 3: GPT / Codex (Emerald — Exclusive) */
+      .card-gpt { fill: #0B211B; stroke: #34D399; stroke-width: 1.8; }
+      .subbox-gpt { fill: #071713; stroke: #065F46; stroke-width: 1; }
+      .pill-gpt { fill: #064E3B; stroke: #059669; stroke-width: 1; }
+      .ink-gpt { fill: #6EE7B7; }
+      .rule-gpt { stroke: #064E3B; stroke-width: 1; }
+
+      /* Connectors */
+      .line-neutral { fill: none; stroke: #94A3B8; stroke-width: 1.5; }
+      .line-bypass { fill: none; stroke: #64748B; stroke-width: 1.5; stroke-dasharray: 5 4; }
+      .line-meter { fill: none; stroke: #94A3B8; stroke-width: 1.3; stroke-dasharray: 4 4; }
+      .line-claude { fill: none; stroke: #FB923C; stroke-width: 1.8; }
+      .line-gemini { fill: none; stroke: #38BDF8; stroke-width: 1.8; }
+      .line-gpt { fill: none; stroke: #34D399; stroke-width: 1.8; }
+      .line-human { fill: none; stroke: #A78BFA; stroke-width: 1.5; stroke-dasharray: 4 3; }
+
+      /* Adaptive Light Theme for GitHub Light Mode */
+      
+        .canvas { fill: #F8FAFC; }
+        .canvas-border { stroke: #CBD5E1; }
+        .divider { stroke: #E2E8F0; }
+        .grid-line { stroke: #CBD5E1; stroke-opacity: 0.45; }
+
+        .ink-1 { fill: #0F172A; }
+        .ink-2 { fill: #334155; }
+        .ink-3 { fill: #475569; }
+
+        .card-neutral { fill: #FFFFFF; stroke: #94A3B8; }
+        .card-optin { fill: #FFFFFF; stroke: #475569; }
+        .card-human { fill: #FAF5FF; stroke: #7C3AED; }
+        .pill-neutral { fill: #F1F5F9; stroke: #94A3B8; }
+        .pill-human { fill: #F3E8FF; stroke: #7C3AED; }
+        .ink-human { fill: #5B21B6; }
+
+        .card-claude { fill: #FFF7ED; stroke: #EA580C; }
+        .subbox-claude { fill: #FFEDD5; stroke: #FDBA74; }
+        .pill-claude { fill: #FFEDD5; stroke: #EA580C; }
+        .ink-claude { fill: #9A3412; }
+        .rule-claude { stroke: #FED7AA; }
+
+        .card-gemini { fill: #F0F9FF; stroke: #0284C7; }
+        .subbox-gemini { fill: #E0F2FE; stroke: #7DD3FC; }
+        .pill-gemini { fill: #E0F2FE; stroke: #0284C7; }
+        .ink-gemini { fill: #075985; }
+        .rule-gemini { stroke: #BAE6FD; }
+
+        .card-gpt { fill: #ECFDF5; stroke: #059669; }
+        .subbox-gpt { fill: #D1FAE5; stroke: #6EE7B7; }
+        .pill-gpt { fill: #D1FAE5; stroke: #059669; }
+        .ink-gpt { fill: #065F46; }
+        .rule-gpt { stroke: #A7F3D0; }
+
+        .line-neutral { stroke: #475569; }
+        .line-bypass { stroke: #64748B; }
+        .line-meter { stroke: #64748B; }
+        .line-claude { stroke: #EA580C; }
+        .line-gemini { stroke: #0284C7; }
+        .line-gpt { stroke: #059669; }
+        .line-human { stroke: #7C3AED; }
+    </style>
+
+    <pattern id="eng-grid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <path d="M 24 0 L 0 0 0 24" class="grid-line"/>
+    </pattern>
+
+    <marker id="m-slate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#475569"/>
+    </marker>
+    <marker id="m-claude" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#EA580C"/>
+    </marker>
+    <marker id="m-gemini" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#0284C7"/>
+    </marker>
+    <marker id="m-gpt" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#059669"/>
+    </marker>
+    <marker id="m-human" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#7C3AED"/>
+    </marker>
+  </defs>
+
+  <!-- Canvas & Grid -->
+  <rect x="0" y="0" width="1120" height="840" rx="18" class="canvas"/>
+  <rect x="0" y="0" width="1120" height="840" rx="18" fill="url(#eng-grid)"/>
+  <rect x="1" y="1" width="1118" height="838" rx="17" class="canvas-border"/>
+
+  <!-- ================= HEADER (Left Axis x=40) ================= -->
+  <text x="40" y="48" class="f-sans t-24 ink-1">mvai · 跨品牌多模型按需编排架构</text>
+  <text x="40" y="72" class="f-sans t-13 ink-3">预算倒置：Gemini 无限主力总控  ×  Claude Opus 5.5 稀缺视觉锚点  ×  GPT / Codex 只读审计</text>
+
+  <rect x="748" y="28" width="160" height="28" rx="14" class="pill-neutral"/>
+  <text x="828" y="46" text-anchor="middle" class="f-sans t-12b ink-1">Strict Opt-In 零打扰</text>
+
+  <rect x="920" y="28" width="160" height="28" rx="14" class="pill-neutral"/>
+  <text x="1000" y="46" text-anchor="middle" class="f-sans t-12b ink-1">10% 水位 + 2轮熔断</text>
+
+  <line x1="40" y1="90" x2="1080" y2="90" class="divider"/>
+
+  <!-- ================= 01 / INTENT GATE (x=40) ================= -->
+  <text x="40" y="114" class="f-mono t-sec ink-3">01 / INTENT GATE · 指令分流层</text>
+
+  <!-- Card 1A: Fast Path (x: 40..536) -->
+  <rect x="40" y="126" width="496" height="86" rx="12" class="card-neutral"/>
+  <rect x="56" y="140" width="144" height="24" rx="6" class="pill-neutral"/>
+  <text x="128" y="156" text-anchor="middle" class="f-sans t-12b ink-2">默认快车道 (90% 日常)</text>
+  <text x="212" y="157" class="f-sans t-16 ink-1">普通指令（未点名）</text>
+  <text x="56" y="182" class="f-sans t-13 ink-2">纯 Gemini 单模型直通执行 → <tspan class="t-13b ink-1">直接放行 Commit（零额外延迟）</tspan></text>
+  <text x="56" y="201" class="f-sans t-12 ink-3">不调外部 CLI · 不动 Claude 额度 · 不锁提交门禁</text>
+
+  <!-- Card 1B: Opt-In Path (x: 584..1080) -->
+  <rect x="584" y="126" width="496" height="86" rx="12" class="card-optin"/>
+  <rect x="600" y="140" width="136" height="24" rx="6" class="pill-neutral"/>
+  <text x="668" y="156" text-anchor="middle" class="f-sans t-12b ink-1">显式按需点名</text>
+  <text x="748" y="157" class="f-sans t-16 ink-1">单点点菜  或  全套挂锁</text>
+  <text x="600" y="182" class="f-sans t-13 ink-2">单点：<tspan class="t-13b ink-claude">Claude 定样板/精修</tspan> · <tspan class="t-13b ink-gpt">GPT 审方案 / Review</tspan>（不锁全局提交）</text>
+  <text x="600" y="201" class="f-sans t-12 ink-3">全套：带暗号 <tspan class="f-mono t-12b ink-1">“用 mvai”</tspan> → 执行 <tspan class="f-mono">mvai arm</tspan> 开启本会话提交门禁</text>
+
+  <!-- Fast-path bypass indicator vs Opt-in entry -->
+  <path d="M 288 212 L 288 236 L 536 236 L 536 262" class="line-bypass" marker-end="url(#m-slate)"/>
+  <text x="410" y="230" text-anchor="middle" class="f-sans t-12 ink-3">单模型直通快车道</text>
+
+  <path d="M 832 212 L 832 236 L 584 236 L 584 262" class="line-gemini" marker-end="url(#m-gemini)"/>
+  <text x="712" y="230" text-anchor="middle" class="f-sans t-12b ink-gemini">按需激活协同编排</text>
+
+  <!-- ================= 02 / VENDOR MATRIX (x=40, 304px cards + 64px channels) ================= -->
+  <text x="40" y="254" class="f-mono t-sec ink-3">02 / VENDOR MATRIX · 跨品牌协同矩阵</text>
+
+  <!-- LEFT: Claude Opus 5.5 (x: 40..344) -->
+  <rect x="40" y="266" width="304" height="276" rx="14" class="card-claude"/>
+  <rect x="56" y="282" width="132" height="24" rx="6" class="pill-claude"/>
+  <text x="122" y="298" text-anchor="middle" class="f-sans t-12b ink-claude">最稀缺 · 视觉总监</text>
+  <text x="56" y="328" class="f-sans t-16 ink-1">Claude Opus 5.5</text>
+  <text x="56" y="348" class="f-mono t-12b ink-claude">mvai claude-ui (anchor|polish|review)</text>
+  <line x1="56" y1="360" x2="328" y2="360" class="rule-claude"/>
+
+  <text x="56" y="384" class="f-sans t-13b ink-1">② Anchor 视觉立宪</text>
+  <text x="56" y="405" class="f-sans t-12 ink-2">产出 <tspan class="f-mono ink-claude">DESIGN.md + tokens.css</tspan></text>
+  <text x="56" y="424" class="f-sans t-12 ink-2">与 1~2 个标杆组件（杠杆放大 5~10x）</text>
+
+  <text x="56" y="450" class="f-sans t-13b ink-1">Polish 精修 / Review 只读评审</text>
+  <text x="56" y="470" class="f-sans t-12 ink-2">仅读最小文件闭包，回传改动文件清单</text>
+
+  <rect x="56" y="484" width="272" height="42" rx="8" class="subbox-claude"/>
+  <text x="68" y="502" class="f-sans t-12b ink-claude">水位守卫：5h &amp; 周限额 &gt; 10% 放行</text>
+  <text x="68" y="519" class="f-sans t-12 ink-3">任一 ≤10% 返回 exit 20 交人类确认</text>
+
+  <!-- CENTER: Gemini 4 (x: 408..712) -->
+  <rect x="408" y="266" width="304" height="276" rx="14" class="card-gemini"/>
+  <rect x="424" y="282" width="132" height="24" rx="6" class="pill-gemini"/>
+  <text x="490" y="298" text-anchor="middle" class="f-sans t-12b ink-gemini">无限额度 · 主力总控</text>
+  <text x="424" y="328" class="f-sans t-16 ink-1">Gemini 4 · 总包工头</text>
+  <text x="424" y="348" class="f-mono t-12b ink-gemini">Main Session + Subagents</text>
+  <line x1="424" y1="360" x2="696" y2="360" class="rule-gemini"/>
+
+  <text x="424" y="384" class="f-sans t-13 ink-2">• 全仓探索、上下文提纯与后端实现</text>
+  <text x="424" y="408" class="f-sans t-13 ink-2">• <tspan class="t-13b ink-gemini">③ Scale 扩写</tspan>：照 <tspan class="f-mono ink-claude">@DESIGN.md</tspan></text>
+  <text x="436" y="428" class="f-sans t-12 ink-3">批量完成其余 80% 页面与接口联调</text>
+  <text x="424" y="454" class="f-sans t-13 ink-2">• 过滤 P2 噪音，修复真实 P0 / P1 缺陷</text>
+
+  <rect x="424" y="484" width="272" height="42" rx="8" class="subbox-gemini"/>
+  <text x="560" y="502" text-anchor="middle" class="f-sans t-12b ink-gemini">唯一联调与提交收敛人</text>
+  <text x="560" y="519" text-anchor="middle" class="f-sans t-12 ink-3">统管单测验收与最终 git commit</text>
+
+  <!-- RIGHT: GPT / Codex (x: 776..1080) -->
+  <rect x="776" y="266" width="304" height="276" rx="14" class="card-gpt"/>
+  <rect x="792" y="282" width="164" height="24" rx="6" class="pill-gpt"/>
+  <text x="874" y="298" text-anchor="middle" class="f-sans t-12b ink-gpt">Pro 5x + CPA · 只读审计</text>
+  <text x="792" y="328" class="f-sans t-16 ink-1">GPT / Codex · 审计参谋</text>
+  <text x="792" y="348" class="f-mono t-12b ink-gpt">mvai critique | mvai review --staged</text>
+  <line x1="792" y1="360" x2="1064" y2="360" class="rule-gpt"/>
+
+  <text x="792" y="384" class="f-sans t-13b ink-1">① Critique 写前架构二审</text>
+  <text x="792" y="405" class="f-sans t-12 ink-2">挑刺单点故障、并发竞争与过度设计</text>
+
+  <text x="792" y="432" class="f-sans t-13b ink-1">④ Review 只读沙箱把关</text>
+  <text x="792" y="452" class="f-sans t-12 ink-2">自主翻阅上下游调用链，强制 JSON 输出</text>
+  <text x="792" y="470" class="f-sans t-12 ink-3">按改动规模自动升档 medium / high</text>
+
+  <rect x="792" y="484" width="272" height="42" rx="8" class="subbox-gpt"/>
+  <text x="804" y="502" class="f-sans t-12b ink-gpt">本地 CLI ⇄ api.ur-zon.com 互备</text>
+  <text x="804" y="519" class="f-sans t-12 ink-3">探针断连自动降级本地；双低才问你</text>
+
+  <!-- Handoff Arrows: Gemini <-> Claude (x: 344..408, center=376) -->
+  <line x1="406" y1="384" x2="348" y2="384" class="line-claude" marker-end="url(#m-claude)"/>
+  <text x="376" y="375" text-anchor="middle" class="f-sans t-12b ink-claude">② 最小包</text>
+
+  <line x1="346" y1="436" x2="404" y2="436" class="line-gemini" marker-end="url(#m-gemini)"/>
+  <text x="376" y="454" text-anchor="middle" class="f-sans t-12b ink-gemini">样板/令牌</text>
+
+  <!-- Handoff Arrows: Gemini <-> GPT (x: 712..776, center=744) -->
+  <line x1="714" y1="384" x2="772" y2="384" class="line-gpt" marker-end="url(#m-gpt)"/>
+  <text x="744" y="375" text-anchor="middle" class="f-sans t-12b ink-gpt">①④ 送审</text>
+
+  <line x1="774" y1="436" x2="716" y2="436" class="line-gemini" marker-end="url(#m-gemini)"/>
+  <text x="744" y="454" text-anchor="middle" class="f-sans t-12b ink-gemini">P0/P1报告</text>
+
+  <!-- ================= 03 / GUARDRAILS & HUMAN GATE (Unbroken x=40 Axis!) ================= -->
+  <text x="40" y="582" class="f-mono t-sec ink-3">03 / DETERMINISTIC GUARDRAILS &amp; HUMAN GATE · 确定性护栏与人类裁决</text>
+
+  <!-- Card 3A: Quota Summary (x: 40..282) -->
+  <rect x="40" y="596" width="242" height="148" rx="12" class="card-neutral"/>
+  <text x="56" y="622" class="f-sans t-16 ink-1">额度探针 · cpa-quota</text>
+  <text x="56" y="642" class="f-mono t-12b ink-3">GET /cpa-quota/api/summary</text>
+  <text x="56" y="668" class="f-sans t-13 ink-2">• 服务端仅存 SHA-256 哈希</text>
+  <text x="56" y="690" class="f-sans t-13 ink-2">• 30s 缓存 + 繁忙无阻塞降级</text>
+  <text x="56" y="712" class="f-sans t-13 ink-2">• 单账号木桶短板余量计算</text>
+  <text x="56" y="732" class="f-mono t-12 ink-3">mvai quota | mvai doctor</text>
+
+  <!-- Card 3B: Receipt & Circuit Breaker (x: 306..556) -->
+  <rect x="306" y="596" width="250" height="148" rx="12" class="card-neutral"/>
+  <text x="322" y="622" class="f-sans t-16 ink-1">回执账本 &amp; 2 轮熔断</text>
+  <text x="322" y="642" class="f-mono t-12b ink-3">flock 进程锁 + SHA-256 绑定</text>
+  <text x="322" y="668" class="f-sans t-13 ink-2">• <tspan class="t-13b ink-gpt">PASS</tspan>：对暂存 Diff 签发回执</text>
+  <text x="322" y="690" class="f-sans t-13 ink-2">• <tspan class="t-13b ink-claude">BLOCK</tspan>：打回修复 P0 / P1</text>
+  <text x="322" y="712" class="f-sans t-13 ink-2">• <tspan class="t-13b ink-human">满 2 轮分歧</tspan>：持久锁死升级</text>
+  <text x="322" y="732" class="f-mono t-12 ink-3">mvai status | mvai disarm</text>
+
+  <!-- Card 3C: Commit Hook (x: 580..830) -->
+  <rect x="580" y="596" width="250" height="148" rx="12" class="card-neutral"/>
+  <text x="596" y="622" class="f-sans t-16 ink-1">⑤ 会话级提交门禁</text>
+  <text x="596" y="642" class="f-mono t-12b ink-3">PreToolUse (git commit)</text>
+  <text x="596" y="668" class="f-sans t-13 ink-2">• 未 arm 会话：毫秒级直通</text>
+  <text x="596" y="690" class="f-sans t-13 ink-2">• 敏感路径优先拦截，小改直通</text>
+  <text x="596" y="712" class="f-sans t-13 ink-2">• 强验暂存区 Diff 回执一致</text>
+  <text x="596" y="732" class="f-mono t-12 ink-3">协作护栏 (.mvai-enforce 可常驻)</text>
+
+  <!-- Card 3D: Human Gate Joey (x: 854..1080) -->
+  <rect x="854" y="596" width="226" height="148" rx="12" class="card-human"/>
+  <rect x="870" y="610" width="124" height="22" rx="6" class="pill-human"/>
+  <text x="932" y="625" text-anchor="middle" class="f-sans t-12b ink-human">最高裁决安全阀</text>
+  <text x="870" y="654" class="f-sans t-16 ink-1">Joey · 人类拍板</text>
+  <text x="870" y="680" class="f-sans t-13 ink-2">• <tspan class="f-mono t-12b ink-human">exit 20</tspan>：≤10% 低水位授权</text>
+  <text x="870" y="702" class="f-sans t-13 ink-2">• <tspan class="f-mono t-12b ink-human">exit 3</tspan>：2 轮审阅分歧拍板</text>
+  <text x="870" y="726" class="f-sans t-12 ink-3">拒绝模型盲目烧额度或带病合入</text>
+
+  <!-- Clean Non-Crossing Guardrail Lines -->
+  <!-- Outer Left Margin (x=22): Quota -> Claude (never crosses 03 header or Gemini!) -->
+  <path d="M 40 660 L 22 660 L 22 498 L 38 498" class="line-meter" marker-end="url(#m-slate)"/>
+
+  <!-- Bottom Margin Bus (y=772 -> 800): Quota -> GPT along outer right margin (x=1098) -->
+  <path d="M 160 744 L 160 804 L 1098 804 L 1098 504 L 1082 504" class="line-meter" marker-end="url(#m-slate)"/>
+  <text x="620" y="797" text-anchor="middle" class="f-sans t-12 ink-3">实时额度水位探针（仅约束 Claude 与 GPT 双通道，不限制 Gemini 主控）</text>
+
+  <!-- GPT -> ReceiptStore (y=558, drops at x=548 cleanly right of 03 header!) -->
+  <path d="M 880 542 L 880 558 L 548 558 L 548 594" class="line-gpt" marker-end="url(#m-gpt)"/>
+  <text x="714" y="553" text-anchor="middle" class="f-sans t-12b ink-gpt">④ 写入回执 / 轮次</text>
+
+  <!-- ReceiptStore -> Commit Hook -->
+  <line x1="556" y1="670" x2="578" y2="670" class="line-neutral" marker-end="url(#m-slate)"/>
+
+  <!-- Escalation / Low-Quota -> Joey Human Gate (y=766) -->
+  <path d="M 430 744 L 430 768 L 967 768 L 967 746" class="line-human" marker-end="url(#m-human)"/>
+  <text x="700" y="762" text-anchor="middle" class="f-sans t-12b ink-human">exit 3 (2轮熔断)  /  exit 20 (≤10% 水位告警)</text>
+</svg>

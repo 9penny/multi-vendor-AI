@@ -2,7 +2,11 @@
 
 面向 **Gemini（无限主力总控）× Claude Opus 5.5（稀缺前端视觉总监）× GPT / Codex（只读代码审计与架构参谋）** 的跨品牌按需编排 CLI、全局 Skill 与会话级智能提交门禁。
 
-![mvai 跨品牌多模型按需编排架构图](assets/architecture.svg)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/architecture.svg">
+  <source media="(prefers-color-scheme: light)" srcset="assets/architecture-light.svg">
+  <img alt="mvai 跨品牌多模型按需编排架构图" src="assets/architecture.svg" width="100%">
+</picture>
 
 ## 1. 日常使用方式（默认零打扰 · 显式按需点名）
 
@@ -29,11 +33,13 @@
 ```bash
 mvai doctor                                     # 检查额度接口、Linux codex 与 Antigravity 会话桥健康度
 mvai quota                                      # 查看三方实时额度与 10% 门禁判定
+mvai status --repo .                            # 查看当前会话门禁开关状态与最近一次审查回执
 mvai arm                                        # 为当前 Antigravity 会话显式开启提交审查回执锁
+mvai disarm                                     # 解除当前会话提交门禁锁（可带 --reset-repo 重置熔断）
 mvai critique --repo . --file plan.md           # 写前架构挑刺（Oracle 二审）
 mvai review --staged --repo .                   # 对暂存区执行只读对抗式审查并签发回执
 mvai claude-ui --mode anchor --workspace . \
-  --files src/app/page.tsx --prompt "..."       # 10% 额度守卫下派生 Claude Opus 5.5 前端任务
+  --files src/app/page.tsx --prompt "..."       # 10% 额度守卫下派生 Claude Opus 5.5 前端任务（支持 anchor|polish|review）
 ```
 
 ## 4. 本机机密文件约定（均不入库，`0600`）

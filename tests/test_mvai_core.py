@@ -8,7 +8,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from mvai.claude_bridge import ClaudeDispatchResult, dispatch_claude_ui
+from mvai.claude_bridge import ClaudeDispatchResult, build_claude_frontend_brief, dispatch_claude_ui
+from mvai.cli import main as cli_main
 from mvai.gpt_engine import (
     REVIEW_JSON_SCHEMA,
     DiffProfile,
@@ -349,6 +350,92 @@ class ClaudeBridgeAndGptFailoverTests(unittest.TestCase):
                         quota_summary=_sample_summary(codex_5h=None, codex_wk=80.0),
                         urzon_api_key="sk-fake",
                     )
+
+    def test_v02_single_point_cli_does_not_arm_session_and_disarm_works(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp) / "cache"
+            env = {
+                "MVAI_CACHE_DIR": str(cache),
+                "ANTIGRAVITY_CONVERSATION_ID": "conv-single-point",
+            }
+            with patch.dict(os.environ, env, clear=False), patch(
+                "mvai.cli.run_gpt_critique",
+                return_value={"status": "OK", "verdict": "SOUND", "summary": "ok", "risks": [], "simplifications": []},
+            ):
+                rc = cli_main(["critique", "--prompt", "Check this architecture"])
+            self.assertEqual(rc, 0)
+            store = ReceiptStore(cache)
+            self.assertFalse(store.is_conversation_armed("conv-single-point"))
+
+            with patch.dict(os.environ, env, clear=False):
+                self.assertEqual(cli_main(["arm"]), 0)
+                self.assertTrue(store.is_conversation_armed("conv-single-point"))
+                self.assertEqual(cli_main(["disarm"]), 0)
+                self.assertFalse(store.is_conversation_armed("conv-single-point"))
+
+    def test_v02_gpt_review_survives_quota_endpoint_outage_via_local_codex(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            cache = Path(tmp) / "cache"
+            root.mkdir()
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+            subprocess.run(["git", "config", "user.email", "t@e.com"], cwd=root, check=True)
+            subprocess.run(["git", "config", "user.name", "T"], cwd=root, check=True)
+            (root / "a.py").write_text("x = 1\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=root, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=root, check=True)
+            (root / "a.py").write_text("x = 2\n", encoding="utf-8")
+
+            store = ReceiptStore(cache)
+            with patch("mvai.gpt_engine.fetch_quota_summary", side_effect=RuntimeError("cpa-quota timeout")), patch(
+                "mvai.gpt_engine._invoke_codex_structured",
+                return_value={"summary": "Degraded local audit ok", "findings": []},
+            ):
+                out = run_gpt_review(repo_dir=root, store=store)
+            self.assertEqual(out["verdict"], "PASS")
+            self.assertEqual(out["quota_state"], "UNKNOWN_DEGRADED")
+
+    def test_v02_sensitive_non_code_file_is_not_treated_as_trivial_in_armed_session(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            cache = Path(tmp) / "cache"
+            root.mkdir()
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+            subprocess.run(["git", "config", "user.email", "t@e.com"], cwd=root, check=True)
+            subprocess.run(["git", "config", "user.name", "T"], cwd=root, check=True)
+            (root / "auth_policy.lock").write_text("v1\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=root, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=root, check=True)
+
+            # `.lock` is in NON_CODE_EXTENSIONS (`code_files == 0`), but `auth_policy.lock` matches SENSITIVE_PATH_RE!
+            (root / "auth_policy.lock").write_text("v2\n", encoding="utf-8")
+            subprocess.run(["git", "add", "auth_policy.lock"], cwd=root, check=True)
+
+            store = ReceiptStore(cache)
+            store.arm_conversation("armed-sens")
+            res = evaluate_pre_tool_use(
+                {
+                    "conversationId": "armed-sens",
+                    "cwd": str(root),
+                    "toolCall": {"name": "run_command", "args": {"CommandLine": "git commit -m 'update lock'"}},
+                },
+                store,
+            )
+            self.assertEqual(res["decision"], "deny")
+
+    def test_v02_claude_review_mode_uses_readonly_brief_and_auto_attaches_design_md(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            (ws / "DESIGN.md").write_text("# Tokens\n", encoding="utf-8")
+            brief = build_claude_frontend_brief(
+                user_prompt="Audit button contrast",
+                mode="review",
+                context_files=["src/Button.tsx"],
+                workspace_dir=str(ws),
+            )
+            self.assertIn("READ-ONLY", brief.upper())
+            self.assertNotIn("Implement or polish ONLY", brief)
+            self.assertIn("DESIGN.md", brief)
 
 
 if __name__ == "__main__":

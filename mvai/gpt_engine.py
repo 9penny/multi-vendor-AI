@@ -108,15 +108,27 @@ def _is_code_file(rel_path: str) -> bool:
     return Path(rel_path).suffix.lower() not in NON_CODE_EXTENSIONS
 
 
-def _sha256_regular_file(path: Path) -> str:
-    h = hashlib.sha256()
-    with open(path, "rb") as fp:
+def _read_regular_file_nofollow(path: Path, max_inline_bytes: int = 64_000) -> tuple[int, str, bytes | None]:
+    """Open file with O_NOFOLLOW (eliminating lstat->open TOCTOU), returning `(size, sha256, inline_bytes_or_None)`."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(str(path), flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError("not a regular file")
+        h = hashlib.sha256()
+        chunks: list[bytes] = []
+        keep_inline = st.st_size <= max_inline_bytes
         while True:
-            chunk = fp.read(65536)
-            if not chunk:
+            buf = os.read(fd, 65536)
+            if not buf:
                 break
-            h.update(chunk)
-    return h.hexdigest()
+            h.update(buf)
+            if keep_inline:
+                chunks.append(buf)
+        return (st.st_size, h.hexdigest(), b"".join(chunks) if keep_inline else None)
+    finally:
+        os.close(fd)
 
 
 def _validate_review_payload(obj: Any) -> dict[str, Any]:
@@ -224,10 +236,14 @@ def profile_git_diff(
                     f"\ndiff --git a/{rel_s} b/{rel_s}\nnew file mode 120000\n--- /dev/null\n+++ b/{rel_s}\n+{link_target}\n"
                 )
             elif stat.S_ISREG(st.st_mode):
-                file_sha = _sha256_regular_file(fpath)
-                if st.st_size <= 64_000:
+                try:
+                    fsize, file_sha, raw_bytes = _read_regular_file_nofollow(fpath, max_inline_bytes=64_000)
+                except OSError:
+                    if _is_code_file(rel_s):
+                        omitted_inline_content = True
+                    continue
+                if raw_bytes is not None:
                     try:
-                        raw_bytes = fpath.read_bytes()
                         if b"\x00" in raw_bytes:
                             raise UnicodeDecodeError("utf-8", raw_bytes, 0, 1, "binary")
                         body = raw_bytes.decode("utf-8")
@@ -241,17 +257,17 @@ def profile_git_diff(
                             omitted_inline_content = True
                         diff_chunks.append(
                             f"\ndiff --git a/{rel_s} b/{rel_s}\nnew binary file mode 100644\n"
-                            f"sha256 {file_sha} size {st.st_size}\n"
+                            f"sha256 {file_sha} size {fsize}\n"
                         )
-                        extra_untracked_lines += max(1, st.st_size // 120)
+                        extra_untracked_lines += max(1, fsize // 120)
                 else:
                     if _is_code_file(rel_s):
                         omitted_inline_content = True
                     diff_chunks.append(
                         f"\ndiff --git a/{rel_s} b/{rel_s}\nnew large file mode 100644\n"
-                        f"sha256 {file_sha} size {st.st_size} (omitted inline, inspect on disk if needed)\n"
+                        f"sha256 {file_sha} size {fsize} (omitted inline, inspect on disk if needed)\n"
                     )
-                    extra_untracked_lines += max(50, st.st_size // 80)
+                    extra_untracked_lines += max(50, fsize // 80)
 
     unique_files = tuple(sorted(set(changed_files)))
     full_diff = "".join(diff_chunks)
@@ -447,27 +463,34 @@ def run_gpt_review(
         }
 
     api_key = urzon_api_key if urzon_api_key is not None else load_urzon_api_key()
-    q_sum = quota_summary if quota_summary is not None else fetch_quota_summary()
-    gate = evaluate_gpt_gate(q_sum, has_urzon_key=bool(api_key), prefer="codex-cli")
+    quota_state = "HEALTHY"
+    channels_to_try: list[str] = []
 
-    if not gate.allowed and not confirm_low_quota:
-        return {
-            "status": "QUOTA_CONFIRM_REQUIRED",
-            "verdict": "HOLD",
-            "reason": gate.reason,
-            "findings": [],
-        }
+    try:
+        q_sum = quota_summary if quota_summary is not None else fetch_quota_summary()
+        gate = evaluate_gpt_gate(q_sum, has_urzon_key=bool(api_key), prefer="codex-cli")
+        if not gate.allowed and not confirm_low_quota:
+            return {
+                "status": "QUOTA_CONFIRM_REQUIRED",
+                "verdict": "HOLD",
+                "quota_state": "LOW",
+                "reason": gate.reason,
+                "findings": [],
+            }
+        if gate.preferred_channel:
+            channels_to_try.append(gate.preferred_channel)
+        if gate.backup_channel and gate.backup_channel not in channels_to_try:
+            channels_to_try.append(gate.backup_channel)
+    except Exception:
+        # Resilient degradation: if remote cpa-quota endpoint is down/unreachable, do NOT brick local Codex CLI!
+        quota_state = "UNKNOWN_DEGRADED"
+        channels_to_try = ["codex-cli"] + (["urzon-api"] if api_key else [])
+
+    if not channels_to_try:
+        channels_to_try = ["codex-cli"] + (["urzon-api"] if api_key else [])
 
     effort = choose_reasoning_effort(profile, escalate=escalate, requested=requested_effort)
     prompt = _build_adversarial_review_prompt(profile, extra_focus=extra_focus)
-
-    channels_to_try: list[str] = []
-    if gate.preferred_channel:
-        channels_to_try.append(gate.preferred_channel)
-    if gate.backup_channel and gate.backup_channel not in channels_to_try:
-        channels_to_try.append(gate.backup_channel)
-    if not channels_to_try:
-        channels_to_try = ["codex-cli"] + (["urzon-api"] if api_key else [])
 
     last_err: Exception | None = None
     result_obj: dict[str, Any] | None = None
@@ -518,11 +541,13 @@ def run_gpt_review(
         approve_allowed=can_approve,
     )
 
+    effective_effort = "high" if (channel_used == "urzon-api" and effort == "xhigh") else effort
     return {
         "status": "OK",
         "verdict": receipt["verdict"],
         "round": receipt["round"],
-        "effort": effort,
+        "effort": effective_effort,
+        "quota_state": quota_state,
         "channel_used": channel_used,
         "diff_hash": profile.diff_hash[:12],
         "files_reviewed": list(profile.files),
@@ -542,16 +567,25 @@ def run_gpt_critique(
     urzon_api_key: str | None = None,
 ) -> dict[str, Any]:
     api_key = urzon_api_key if urzon_api_key is not None else load_urzon_api_key()
-    q_sum = quota_summary if quota_summary is not None else fetch_quota_summary()
     prefer = "urzon-api" if api_key else "codex-cli"
-    gate = evaluate_gpt_gate(q_sum, has_urzon_key=bool(api_key), prefer=prefer)
+    quota_state = "HEALTHY"
+    channels: list[str] = []
+    try:
+        q_sum = quota_summary if quota_summary is not None else fetch_quota_summary()
+        gate = evaluate_gpt_gate(q_sum, has_urzon_key=bool(api_key), prefer=prefer)
+        if not gate.allowed and not confirm_low_quota:
+            return {
+                "status": "QUOTA_CONFIRM_REQUIRED",
+                "verdict": "HOLD",
+                "quota_state": "LOW",
+                "reason": gate.reason,
+            }
+        channels = [c for c in (gate.preferred_channel, gate.backup_channel) if c]
+    except Exception:
+        quota_state = "UNKNOWN_DEGRADED"
 
-    if not gate.allowed and not confirm_low_quota:
-        return {
-            "status": "QUOTA_CONFIRM_REQUIRED",
-            "verdict": "HOLD",
-            "reason": gate.reason,
-        }
+    if not channels:
+        channels = (["urzon-api"] if api_key else []) + ["codex-cli"]
 
     sys_prompt = (
         "You are an adversarial principal systems architect (Oracle). "
@@ -559,24 +593,22 @@ def run_gpt_critique(
         "security/permission boundary leaks, over-engineering, and missing edge cases. "
         "Be concise, concrete, and actionable."
     )
-    channels = [c for c in (gate.preferred_channel, gate.backup_channel) if c] or (
-        (["urzon-api"] if api_key else []) + ["codex-cli"]
-    )
 
     last_err: Exception | None = None
     for ch in channels:
         try:
             if ch == "urzon-api" and api_key:
+                eff = "high" if effort == "xhigh" else effort
                 out = _validate_critique_payload(
                     _invoke_urzon_structured(
                         system_prompt=sys_prompt,
                         user_prompt=plan_text,
                         schema=CRITIQUE_JSON_SCHEMA,
                         api_key=api_key,
-                        effort=effort,
+                        effort=eff,
                     )
                 )
-                return {"status": "OK", "channel_used": "urzon-api", "effort": effort, **out}
+                return {"status": "OK", "channel_used": "urzon-api", "effort": eff, "quota_state": quota_state, **out}
             if ch == "codex-cli":
                 out = _validate_critique_payload(
                     _invoke_codex_structured(
@@ -587,7 +619,7 @@ def run_gpt_critique(
                         stdin_text=plan_text,
                     )
                 )
-                return {"status": "OK", "channel_used": "codex-cli", "effort": effort, **out}
+                return {"status": "OK", "channel_used": "codex-cli", "effort": effort, "quota_state": quota_state, **out}
         except Exception as exc:
             last_err = exc
             continue

@@ -1,0 +1,219 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 810" width="1200" height="810" role="img" aria-labelledby="mvai-title mvai-desc">
+  <title id="mvai-title">mvai 跨品牌多模型按需编排架构图</title>
+  <desc id="mvai-desc">展示 Gemini 4 总控、Claude Opus 5.5 视觉锚点、GPT/Codex 只读审计与 cpa-quota 10% 实时额度守卫、2轮熔断器及会话级提交门禁的协同关系。</desc>
+
+  <defs>
+    <style>
+      .f-sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", "Droid Sans Fallback", "SimHei", sans-serif; }
+      .f-mono { font-family: "JetBrains Mono", "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace; }
+      .t-title { font-size: 23px; font-weight: 700; fill: #F8FAFC; letter-spacing: 0.3px; }
+      .t-sub { font-size: 13px; font-weight: 400; fill: #94A3B8; }
+      .t-sec { font-size: 11px; font-weight: 700; fill: #64748B; letter-spacing: 1.2px; }
+      .t-h3 { font-size: 15.5px; font-weight: 700; fill: #F1F5F9; }
+      .t-body { font-size: 12.2px; font-weight: 400; fill: #CBD5E1; }
+      .t-muted { font-size: 11.3px; font-weight: 400; fill: #94A3B8; }
+      .t-code { font-size: 11.3px; font-weight: 600; }
+      .t-badge { font-size: 11px; font-weight: 600; }
+      .t-edge { font-size: 10.5px; font-weight: 600; }
+    </style>
+
+    <pattern id="eng-grid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <path d="M 24 0 L 0 0 0 24" fill="none" stroke="#1E293B" stroke-width="0.6" stroke-opacity="0.55"/>
+    </pattern>
+
+    <linearGradient id="bg-grad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#090E1A"/>
+      <stop offset="100%" stop-color="#0F172A"/>
+    </linearGradient>
+
+    <linearGradient id="gem-grad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#0C243E"/>
+      <stop offset="100%" stop-color="#0F172A"/>
+    </linearGradient>
+
+    <linearGradient id="claude-grad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#2B1810"/>
+      <stop offset="100%" stop-color="#0F172A"/>
+    </linearGradient>
+
+    <linearGradient id="gpt-grad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#0B2620"/>
+      <stop offset="100%" stop-color="#0F172A"/>
+    </linearGradient>
+
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#38BDF8"/>
+    </marker>
+    <marker id="arr-orange" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#FB923C"/>
+    </marker>
+    <marker id="arr-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#34D399"/>
+    </marker>
+    <marker id="arr-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#FBBF24"/>
+    </marker>
+    <marker id="arr-slate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#94A3B8"/>
+    </marker>
+  </defs>
+
+  <!-- Outer Frame & Subtle Engineering Grid -->
+  <rect x="0" y="0" width="1200" height="810" rx="18" fill="url(#bg-grad)"/>
+  <rect x="0" y="0" width="1200" height="810" rx="18" fill="url(#eng-grid)"/>
+  <rect x="1" y="1" width="1198" height="808" rx="17" fill="none" stroke="#1E293B" stroke-width="1.5"/>
+
+  <!-- ================= HEADER ================= -->
+  <text x="36" y="50" class="f-sans t-title">mvai · 跨品牌多模型按需编排架构</text>
+  <text x="36" y="74" class="f-sans t-sub">预算倒置原则：Gemini 无限主力总控  ×  Claude Opus 5.5 稀缺视觉锚点  ×  GPT / Codex 铁面只读审计</text>
+
+  <!-- Top-Right Pill Badges -->
+  <rect x="700" y="30" width="142" height="28" rx="14" fill="#0F2922" stroke="#10B981" stroke-width="1"/>
+  <text x="771" y="48" text-anchor="middle" class="f-sans t-badge" fill="#6EE7B7">Strict Opt-In 零打扰</text>
+
+  <rect x="854" y="30" width="146" height="28" rx="14" fill="#172554" stroke="#38BDF8" stroke-width="1"/>
+  <text x="927" y="48" text-anchor="middle" class="f-sans t-badge" fill="#7DD3FC">零常驻上下文税</text>
+
+  <rect x="1012" y="30" width="152" height="28" rx="14" fill="#2E1B0F" stroke="#F59E0B" stroke-width="1"/>
+  <text x="1088" y="48" text-anchor="middle" class="f-sans t-badge" fill="#FCD34D">10% 水位 + 2轮熔断</text>
+
+  <line x1="36" y1="92" x2="1164" y2="92" stroke="#1E293B" stroke-width="1"/>
+
+  <!-- ================= ROW 1: ENTRY & INTENT ROUTER ================= -->
+  <text x="36" y="112" class="f-mono t-sec">01 / INTENT GATE · 指令入口分流</text>
+
+  <!-- Card 1A: Default Fast Path -->
+  <rect x="36" y="122" width="540" height="88" rx="12" fill="#0F172A" stroke="#334155" stroke-width="1.2"/>
+  <rect x="52" y="136" width="136" height="22" rx="6" fill="#1E293B"/>
+  <text x="120" y="151" text-anchor="middle" class="f-sans t-badge" fill="#CBD5E1">默认快车道 (90% 日常)</text>
+  <text x="200" y="151" class="f-sans t-h3">普通 / 简单指令（未点名）</text>
+  <text x="52" y="176" class="f-sans t-body">如：“修一下这个报错”、“把超时改成 30s 提交” → <tspan fill="#7DD3FC" font-weight="600">纯 Gemini 单模型直通</tspan></text>
+  <text x="52" y="196" class="f-sans t-muted">不拉起外部 CLI · 不消耗 Claude 额度 · 提交门禁毫秒级放行 (allow)</text>
+
+  <!-- Card 1B: Explicit Opt-In -->
+  <rect x="624" y="122" width="540" height="88" rx="12" fill="#131C31" stroke="#38BDF8" stroke-width="1.4"/>
+  <rect x="640" y="136" width="132" height="22" rx="6" fill="#0C4A6E"/>
+  <text x="706" y="151" text-anchor="middle" class="f-sans t-badge" fill="#7DD3FC">显式点名 (按需上强度)</text>
+  <text x="784" y="151" class="f-sans t-h3">单点点菜  或  全套暗号</text>
+  <text x="640" y="176" class="f-sans t-body">单点：<tspan class="f-mono" fill="#FDBA74">“让 Claude 定样板/精修”</tspan> · <tspan class="f-mono" fill="#6EE7B7">“让 GPT 审方案 / 跑 codex review”</tspan></text>
+  <text x="640" y="196" class="f-sans t-muted">全套：句尾带 <tspan class="f-mono" fill="#7DD3FC">“用 mvai”</tspan> 或 <tspan class="f-mono" fill="#7DD3FC">@multi-vendor</tspan> → 自动锁定本会话审查回执门禁</text>
+
+  <!-- Connector from Row 1 to Center Gemini Hub -->
+  <path d="M 306 210 L 306 232 L 576 232 L 576 254" fill="none" stroke="#64748B" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#arr-slate)"/>
+  <path d="M 894 210 L 894 232 L 624 232 L 624 254" fill="none" stroke="#38BDF8" stroke-width="1.8" marker-end="url(#arr-blue)"/>
+
+  <!-- ================= ROW 2: 3-VENDOR MATRIX (328px cards + 72px channels) ================= -->
+  <text x="36" y="246" class="f-mono t-sec">02 / VENDOR ROLE MATRIX · 跨品牌能力分工</text>
+
+  <!-- LEFT WING: Claude Opus 5.5 (x: 36..364) -->
+  <rect x="36" y="258" width="328" height="292" rx="14" fill="url(#claude-grad)" stroke="#FB923C" stroke-width="1.5"/>
+  <rect x="52" y="274" width="128" height="22" rx="6" fill="#431407" stroke="#EA580C" stroke-width="0.8"/>
+  <text x="116" y="289" text-anchor="middle" class="f-sans t-badge" fill="#FDBA74">额度最稀缺 · 精准触发</text>
+  <text x="52" y="318" class="f-sans t-h3" fill="#FFEDD5">Claude Opus 5.5 · 前端视觉总监</text>
+  <text x="52" y="338" class="f-mono t-code" fill="#FB923C">mvai claude-ui (ConversationService)</text>
+  <line x1="52" y1="350" x2="348" y2="350" stroke="#431407" stroke-width="1"/>
+
+  <text x="52" y="374" class="f-sans t-body" font-weight="600" fill="#FED7AA">1. Anchor 定调阶段 (--mode anchor)</text>
+  <text x="52" y="394" class="f-sans t-muted">制定根 <tspan class="f-mono" fill="#FDBA74">DESIGN.md</tspan>（色彩/字阶/间距/反塑料感禁令）</text>
+  <text x="52" y="413" class="f-sans t-muted">并手写 1~2 个标杆组件（样板杠杆放大 5~10x）</text>
+
+  <text x="52" y="441" class="f-sans t-body" font-weight="600" fill="#FED7AA">2. Polish 局部精修 (--mode polish)</text>
+  <text x="52" y="461" class="f-sans t-muted">仅收 Gemini 提纯后的指定文件闭包，严禁扫全仓</text>
+
+  <rect x="52" y="482" width="296" height="52" rx="8" fill="#1C120C" stroke="#7C2D12" stroke-width="1"/>
+  <text x="64" y="502" class="f-sans t-badge" fill="#FDBA74">10% 双窗口水位守卫</text>
+  <text x="64" y="521" class="f-sans t-muted">5h &gt; 10% 且周限额 &gt; 10% 静默放行；触线停机问你</text>
+
+  <!-- CENTER HUB: Gemini 4 (x: 436..764) -->
+  <rect x="436" y="258" width="328" height="292" rx="14" fill="url(#gem-grad)" stroke="#38BDF8" stroke-width="1.8"/>
+  <rect x="452" y="274" width="136" height="22" rx="6" fill="#082F49" stroke="#0284C7" stroke-width="0.8"/>
+  <text x="520" y="289" text-anchor="middle" class="f-sans t-badge" fill="#7DD3FC">近乎无限额度 · 主力总控</text>
+  <text x="452" y="318" class="f-sans t-h3" fill="#E0F2FE">Gemini 4 · 总包工头 &amp; 施工主力</text>
+  <text x="452" y="338" class="f-mono t-code" fill="#38BDF8">Main Session + Subagents (pro / flash)</text>
+  <line x1="452" y1="350" x2="748" y2="350" stroke="#0C4A6E" stroke-width="1"/>
+
+  <text x="452" y="374" class="f-sans t-body">• 全仓代码检索、上下文提纯与任务编排拆解</text>
+  <text x="452" y="398" class="f-sans t-body">• 后端服务、业务逻辑、胶水层与单测闭环</text>
+  <text x="452" y="422" class="f-sans t-body">• <tspan fill="#7DD3FC" font-weight="600">Scale 扩写</tspan>：严格参照 <tspan class="f-mono" fill="#FDBA74">@DESIGN.md</tspan> 批量扩写</text>
+  <text x="464" y="442" class="f-sans t-muted">其余 80% 业务页面、弹窗与接口状态联调</text>
+  <text x="452" y="468" class="f-sans t-body">• <tspan fill="#6EE7B7" font-weight="600">唯一写盘收敛人</tspan>：过滤误报与 P2 风格建议，</text>
+  <text x="464" y="488" class="f-sans t-muted">仅落地修复真实 P0 / P1 缺陷并重跑验证</text>
+
+  <rect x="452" y="502" width="296" height="32" rx="8" fill="#082032" stroke="#0369A1" stroke-width="1"/>
+  <text x="600" y="522" text-anchor="middle" class="f-sans t-badge" fill="#BAE6FD">读写权集中收敛 · 杜绝多模型并发改盘冲突</text>
+
+  <!-- RIGHT WING: GPT / Codex (x: 836..1164) -->
+  <rect x="836" y="258" width="328" height="292" rx="14" fill="url(#gpt-grad)" stroke="#34D399" stroke-width="1.5"/>
+  <rect x="852" y="274" width="142" height="22" rx="6" fill="#064E3B" stroke="#059669" stroke-width="0.8"/>
+  <text x="923" y="289" text-anchor="middle" class="f-sans t-badge" fill="#6EE7B7">Pro 5x + CPA · 只读守门</text>
+  <text x="852" y="318" class="f-sans t-h3" fill="#D1FAE5">GPT / Codex · 架构参谋 &amp; 审计官</text>
+  <text x="852" y="338" class="f-mono t-code" fill="#34D399">mvai critique  |  mvai review --staged</text>
+  <line x1="852" y1="350" x2="1148" y2="350" stroke="#064E3B" stroke-width="1"/>
+
+  <text x="852" y="374" class="f-sans t-body" font-weight="600" fill="#A7F3D0">1. 写前挑刺 (Plan Oracle)</text>
+  <text x="852" y="394" class="f-sans t-muted">审查单点故障、并发死锁与过度设计风险</text>
+
+  <text x="852" y="422" class="f-sans t-body" font-weight="600" fill="#A7F3D0">2. 写后铁面审查 (read-only 沙箱 + Schema)</text>
+  <text x="852" y="442" class="f-sans t-muted">Linux 原生 <tspan class="f-mono" fill="#6EE7B7">codex exec</tspan> 自主翻阅上下游调用链；</text>
+  <text x="852" y="461" class="f-sans t-muted">按规模动态挂 <tspan class="f-mono" fill="#6EE7B7">medium / high / xhigh</tspan>（不动全局 low）</text>
+
+  <rect x="852" y="482" width="296" height="52" rx="8" fill="#071F1A" stroke="#065F46" stroke-width="1"/>
+  <text x="864" y="502" class="f-sans t-badge" fill="#6EE7B7">双通道静默互备兜底</text>
+  <text x="864" y="521" class="f-sans t-muted">本地 Codex CLI ⇄ api.ur-zon.com；双双 ≤10% 才问你</text>
+
+  <!-- Horizontal Handoff Arrows: Gemini <-> Claude (x: 364..436, center=400) -->
+  <line x1="434" y1="376" x2="368" y2="376" stroke="#FB923C" stroke-width="1.8" marker-end="url(#arr-orange)"/>
+  <text x="400" y="367" text-anchor="middle" class="f-sans t-edge" fill="#FDBA74">最小UI包</text>
+
+  <line x1="366" y1="432" x2="432" y2="432" stroke="#38BDF8" stroke-width="1.8" marker-end="url(#arr-blue)"/>
+  <text x="400" y="449" text-anchor="middle" class="f-sans t-edge" fill="#7DD3FC">样板与规范</text>
+
+  <!-- Horizontal Handoff Arrows: Gemini <-> GPT (x: 764..836, center=800) -->
+  <line x1="766" y1="376" x2="832" y2="376" stroke="#34D399" stroke-width="1.8" marker-end="url(#arr-green)"/>
+  <text x="800" y="367" text-anchor="middle" class="f-sans t-edge" fill="#6EE7B7">方案 / Diff</text>
+
+  <line x1="834" y1="432" x2="768" y2="432" stroke="#38BDF8" stroke-width="1.8" marker-end="url(#arr-blue)"/>
+  <text x="800" y="449" text-anchor="middle" class="f-sans t-edge" fill="#7DD3FC">P0/P1 报告</text>
+
+  <!-- ================= ROW 3: DETERMINISTIC GUARDRAILS ================= -->
+  <text x="76" y="604" class="f-mono t-sec">03 / DETERMINISTIC GUARDRAILS · 代码级确定性护栏底座</text>
+
+  <!-- Bottom-Left: Quota Probe (x: 36..364, y: 616..776) -->
+  <rect x="36" y="616" width="328" height="160" rx="12" fill="#0F172A" stroke="#F59E0B" stroke-width="1.3"/>
+  <text x="52" y="644" class="f-sans t-h3" fill="#FDE68A">实时额度探针 · cpa-quota</text>
+  <text x="52" y="664" class="f-mono t-code" fill="#FBBF24">GET api.ur-zon.com/cpa-quota/api/summary</text>
+  <text x="52" y="690" class="f-sans t-body">• 服务端 <tspan class="f-mono">/state</tspan> 仅存 <tspan class="f-mono" fill="#FDE68A">SHA-256</tspan> 哈希，只读防越权</text>
+  <text x="52" y="713" class="f-sans t-body">• 30s 内存缓存 + 繁忙无阻塞降级，防上游风控</text>
+  <text x="52" y="736" class="f-sans t-body">• 按账号木桶瓶颈聚合 Antigravity 与 Codex 余量</text>
+  <text x="52" y="760" class="f-mono t-muted">CLI: mvai quota  |  mvai doctor</text>
+
+  <!-- Bottom-Center: Receipt & 2-Round Circuit Breaker (x: 436..764, y: 616..776) -->
+  <rect x="436" y="616" width="328" height="160" rx="12" fill="#0F172A" stroke="#64748B" stroke-width="1.3"/>
+  <text x="452" y="644" class="f-sans t-h3" fill="#F1F5F9">回执账本 &amp; 2 轮拉锯熔断器</text>
+  <text x="452" y="664" class="f-mono t-code" fill="#94A3B8">~/.cache/mvai/receipts/*.json</text>
+  <text x="452" y="690" class="f-sans t-body">• <tspan fill="#6EE7B7" font-weight="600">PASS / PASS_WITH_NITS</tspan>：对暂存 Diff 盖章</text>
+  <text x="452" y="713" class="f-sans t-body">• <tspan fill="#FCA5A5" font-weight="600">BLOCK</tspan>：存在 P0 / P1 真缺陷，打回主控修复</text>
+  <text x="452" y="736" class="f-sans t-body">• <tspan fill="#FCD34D" font-weight="600">ESCALATE_TO_HUMAN</tspan>：满 2 轮仍有分歧即停手，</text>
+  <text x="464" y="758" class="f-sans t-muted">拒绝自动盖章放行，呈报双方观点交人类拍板</text>
+
+  <!-- Bottom-Right: Smart PreToolUse Commit Hook (x: 836..1164, y: 616..776) -->
+  <rect x="836" y="616" width="328" height="160" rx="12" fill="#0F172A" stroke="#38BDF8" stroke-width="1.3"/>
+  <text x="852" y="644" class="f-sans t-h3" fill="#E0F2FE">会话级智能提交门禁 · Hook</text>
+  <text x="852" y="664" class="f-mono t-code" fill="#38BDF8">PreToolUse (run_command: git commit)</text>
+  <text x="852" y="690" class="f-sans t-body">• <tspan fill="#6EE7B7" font-weight="600">未激活会话</tspan>：毫秒级直通，绝不干扰简单指令</text>
+  <text x="852" y="713" class="f-sans t-body">• <tspan fill="#7DD3FC" font-weight="600">已激活会话 / .mvai-enforce</tspan>：纯文档或单文件</text>
+  <text x="864" y="734" class="f-sans t-muted">&lt;40 行非敏感改动直通；多文件代码强验回执</text>
+  <text x="852" y="760" class="f-mono t-muted">逃生舱: MVAI_SKIP_REVIEW=1 / --no-verify</text>
+
+  <!-- Clean Guardrail Routing Channels (all routed cleanly clear of text!) -->
+  <!-- Quota (x=54 left of section label!) -> Claude & GPT -->
+  <path d="M 54 616 L 54 568 L 200 568 L 200 554" fill="none" stroke="#FBBF24" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#arr-amber)"/>
+  <path d="M 200 568 L 936 568 L 936 554" fill="none" stroke="#FBBF24" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#arr-amber)"/>
+
+  <!-- GPT -> ReceiptStore (stamp receipt via clean bus at y=582) -->
+  <path d="M 1040 550 L 1040 582 L 660 582 L 660 612" fill="none" stroke="#34D399" stroke-width="1.5" marker-end="url(#arr-green)"/>
+
+  <!-- ReceiptStore -> HookGate (x: 764..836, y=704) -->
+  <line x1="766" y1="704" x2="832" y2="704" stroke="#38BDF8" stroke-width="1.6" marker-end="url(#arr-blue)"/>
+  <text x="800" y="695" text-anchor="middle" class="f-sans t-edge" fill="#7DD3FC">核验指纹</text>
+</svg>

@@ -7,7 +7,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "/home/jy/Projects/muti-vendor-AI/bin/mvai hook-pre-tool",
+            "command": "/home/jy/Projects/multi-vendor-AI/bin/mvai hook-pre-tool",
             "timeout": 10
           }
         ]

@@ -1,4 +1,4 @@
-# muti-vendor-AI (`mvai`)
+# multi-vendor-AI (`mvai`)
 
 面向 **Gemini（无限主力总控）× Claude Opus 5.5（稀缺前端视觉总监）× GPT / Codex（只读代码审计与架构参谋）** 的跨品牌按需编排 CLI、全局 Skill 与会话级智能提交门禁。
 

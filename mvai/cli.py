@@ -90,9 +90,22 @@ def cmd_quota(_args: argparse.Namespace) -> int:
     return 0
 
 
+def _arm_current_session(store: ReceiptStore) -> None:
+    store.arm_conversation(os.getenv("ANTIGRAVITY_CONVERSATION_ID"))
+
+
+def cmd_arm(_args: argparse.Namespace) -> int:
+    store = ReceiptStore(get_cache_dir())
+    cid = os.getenv("ANTIGRAVITY_CONVERSATION_ID", "").strip()
+    store.arm_conversation(cid)
+    _print_json({"ok": True, "armed_conversation_id": cid or None})
+    return 0
+
+
 def cmd_review(args: argparse.Namespace) -> int:
     repo_dir = Path(args.repo).resolve()
     store = ReceiptStore(get_cache_dir())
+    _arm_current_session(store)
     res = run_gpt_review(
         repo_dir=repo_dir,
         store=store,
@@ -114,6 +127,7 @@ def cmd_review(args: argparse.Namespace) -> int:
 
 
 def cmd_critique(args: argparse.Namespace) -> int:
+    _arm_current_session(ReceiptStore(get_cache_dir()))
     repo_dir = Path(args.repo).resolve()
     if args.file:
         plan_text = Path(args.file).read_text(encoding="utf-8")
@@ -138,6 +152,7 @@ def cmd_critique(args: argparse.Namespace) -> int:
 
 
 def cmd_claude_ui(args: argparse.Namespace) -> int:
+    _arm_current_session(ReceiptStore(get_cache_dir()))
     prompt_text = Path(args.prompt_file).read_text(encoding="utf-8") if args.prompt_file else (args.prompt or "")
     if not prompt_text.strip():
         prompt_text = sys.stdin.read()
@@ -181,6 +196,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_doc = sub.add_parser("doctor", help="Check quota endpoint, Linux codex CLI, and Antigravity bridge health")
     p_doc.set_defaults(func=cmd_doctor)
+
+    p_arm = sub.add_parser("arm", help="Arm commit-review enforcement for the active Antigravity conversation")
+    p_arm.set_defaults(func=cmd_arm)
 
     p_quota = sub.add_parser("quota", help="Query real-time quota status and 10% gate decisions")
     p_quota.set_defaults(func=cmd_quota)

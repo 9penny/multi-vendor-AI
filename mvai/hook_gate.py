@@ -310,7 +310,23 @@ def evaluate_pre_tool_use(payload: dict[str, Any], store: ReceiptStore) -> dict[
         return {"decision": "allow"}
 
     initial_cwd = Path(str(payload.get("cwd") or os.getcwd()))
+    conv_id = str(payload.get("conversationId") or "").strip()
     commits, suspicious = _extract_commit_invocations(cmd_line, initial_cwd)
+
+    # Check whether opt-in enforcement applies at all before rejecting shell syntax or running diff checks:
+    # Only enforce when this conversation explicitly armed `mvai` OR the target repo opted in via `.mvai-enforce`.
+    conv_armed = store.is_conversation_armed(conv_id)
+    if not conv_armed:
+        any_repo_enforced = False
+        probe_dirs = [inv.target_dir for inv in commits] or [initial_cwd]
+        for d in probe_dirs:
+            r = _resolve_git_root(d)
+            if r is not None and (r / ".mvai-enforce").exists():
+                any_repo_enforced = True
+                break
+        if not any_repo_enforced:
+            return {"decision": "allow"}
+
     if suspicious:
         return {
             "decision": "deny",

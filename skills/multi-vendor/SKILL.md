@@ -1,13 +1,15 @@
 ---
 name: multi-vendor
 description: >-
-  Orchestrate Gemini, Claude Opus 5.5, and GPT/Codex across frontend UI/UX craft,
-  architecture planning, and adversarial code review with live quota guards (`mvai`).
-  Use whenever building or redesigning frontend interfaces, planning complex multi-module
-  changes, or finishing non-trivial multi-file / security-sensitive code changes before commit.
+  Explicit opt-in multi-vendor orchestration (Gemini + Claude Opus 5.5 UI + GPT/Codex
+  review via `mvai`). ONLY activate when the user explicitly asks for `mvai` / 多模型协同,
+  asks Claude to design or polish frontend UI, or asks GPT / Codex to critique a plan or
+  review code. Do NOT activate on ordinary or simple single-model instructions.
 ---
 
 # Multi-Vendor AI Orchestration (`mvai`)
+
+> **Activation Boundary (Strict Opt-In)**: Ordinary instructions stay lightweight in single-model Gemini with zero extra latency. Only invoke `mvai` subcommands for the specific vendor(s) requested—or run `mvai arm` at the start of a full multi-vendor task so the pre-commit review receipt gate is armed for this conversation.
 
 Coordinate three model families according to capability and quota economics (**Gemini abundant > GPT/Codex sufficient > Claude Opus 5.5 scarce**):
 

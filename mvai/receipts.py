@@ -13,7 +13,37 @@ class ReceiptStore:
     """Tracks per-repo GPT review rounds, 2-round circuit breakers, and commit receipts."""
 
     def __init__(self, cache_dir: Path) -> None:
+        self.cache_dir = cache_dir
         self.receipts_dir = cache_dir / "receipts"
+        self.armed_file = cache_dir / "armed_conversations.json"
+
+    def arm_conversation(self, conversation_id: str | None) -> None:
+        cid = (conversation_id or "").strip()
+        if not cid:
+            return
+        now = int(time.time())
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        data: dict[str, int] = {}
+        if self.armed_file.is_file():
+            try:
+                raw = json.loads(self.armed_file.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    data = {str(k): int(v) for k, v in raw.items() if now - int(v) < 43200}
+            except Exception:
+                data = {}
+        data[cid] = now
+        self.armed_file.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+    def is_conversation_armed(self, conversation_id: str | None) -> bool:
+        cid = (conversation_id or "").strip()
+        if not cid or not self.armed_file.is_file():
+            return False
+        try:
+            raw = json.loads(self.armed_file.read_text(encoding="utf-8"))
+            ts = raw.get(cid) if isinstance(raw, dict) else None
+            return isinstance(ts, int) and (int(time.time()) - ts) < 43200
+        except Exception:
+            return False
 
     def _path_for_repo(self, repo_dir: Path) -> Path:
         canonical = str(repo_dir.resolve())

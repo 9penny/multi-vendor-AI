@@ -179,13 +179,29 @@ class HookGateTests(unittest.TestCase):
             )
             self.assertEqual(res_doc["decision"], "allow")
 
-            # 3. Multi-file code edit without receipt -> deny git commit!
+            # 3. Unarmed casual conversation -> even multi-file code commit is allowed without friction!
             (root / "app.py").write_text("def add(a, b):\n    return a + b + 1\n", encoding="utf-8")
             (root / "service.py").write_text("def run():\n    return 2\n", encoding="utf-8")
             subprocess.run(["git", "add", "app.py", "service.py"], cwd=root, check=True)
 
+            res_casual = evaluate_pre_tool_use(
+                {
+                    "conversationId": "casual-conv-1",
+                    "cwd": str(root),
+                    "toolCall": {"name": "run_command", "args": {"CommandLine": "git commit -m 'quick fix'"}},
+                },
+                store,
+            )
+            self.assertEqual(res_casual["decision"], "allow")
+
+            # 3b. Armed multi-vendor conversation without receipt -> deny git commit!
+            store.arm_conversation("mvai-conv-1")
             res_block = evaluate_pre_tool_use(
-                {"cwd": str(root), "toolCall": {"name": "run_command", "args": {"CommandLine": "git commit -m 'feat'"}}},
+                {
+                    "conversationId": "mvai-conv-1",
+                    "cwd": str(root),
+                    "toolCall": {"name": "run_command", "args": {"CommandLine": "git commit -m 'feat'"}},
+                },
                 store,
             )
             self.assertEqual(res_block["decision"], "deny")
@@ -196,6 +212,7 @@ class HookGateTests(unittest.TestCase):
             store.record_review(root, diff_hash=prof.diff_hash, findings=[])
             res_after = evaluate_pre_tool_use(
                 {
+                    "conversationId": "mvai-conv-1",
                     "cwd": str(root),
                     "toolCall": {
                         "name": "run_command",
@@ -206,10 +223,11 @@ class HookGateTests(unittest.TestCase):
             )
             self.assertEqual(res_after["decision"], "allow")
 
-            # 5. Combined `-am` or `git -C <dir> add . && git -C <dir> commit` -> MUST block!
+            # 5. Combined `-am` or `git -C <dir> add . && git -C <dir> commit` in armed session -> MUST block!
             (root / "app.py").write_text("def add(a, b):\n    return a + b + 99\n", encoding="utf-8")
             res_cd_am = evaluate_pre_tool_use(
                 {
+                    "conversationId": "mvai-conv-1",
                     "cwd": "/tmp",
                     "toolCall": {
                         "name": "run_command",
@@ -222,6 +240,7 @@ class HookGateTests(unittest.TestCase):
 
             res_dash_c_add = evaluate_pre_tool_use(
                 {
+                    "conversationId": "mvai-conv-1",
                     "cwd": "/tmp",
                     "toolCall": {
                         "name": "run_command",

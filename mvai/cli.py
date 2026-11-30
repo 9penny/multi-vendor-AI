@@ -12,6 +12,7 @@ from mvai.claude_bridge import dispatch_claude_ui
 from mvai.config import (
     get_cache_dir,
     get_claude_model,
+    get_codex_model,
     get_config_dir,
     get_quota_url,
     load_quota_token,
@@ -59,6 +60,7 @@ def cmd_doctor(_args: argparse.Namespace) -> int:
         "quota_probe_ok": quota_ok,
         "quota_error": quota_err or None,
         "codex_linux_bin": codex_bin,
+        "codex_default_model": get_codex_model() or None,
         "urzon_api_key_present": has_urzon,
         "antigravity_ls_connected": has_ls,
         "claude_default_model": get_claude_model(),
@@ -286,7 +288,18 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+def _ensure_utf8_stdio() -> None:
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        reconf = getattr(stream, "reconfigure", None)
+        if callable(reconf):
+            try:
+                reconf(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
 def main(argv: list[str] | None = None) -> int:
+    _ensure_utf8_stdio()
     parser = build_parser()
     args = parser.parse_args(argv)
     return int(args.func(args))

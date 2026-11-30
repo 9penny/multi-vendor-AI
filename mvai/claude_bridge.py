@@ -48,6 +48,7 @@ def _git_status_snapshot(workspace_dir: str | None) -> dict[str, str]:
         cwd=ws,
         capture_output=True,
         text=True,
+        encoding="utf-8",
         errors="replace",
         stdin=subprocess.DEVNULL,
         check=False,

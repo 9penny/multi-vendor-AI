@@ -14,10 +14,14 @@ from pathlib import Path
 from typing import Any
 
 from mvai.config import (
+    _probe_wsl_codex,
+    extract_wsl_unc_distro,
+    get_codex_model,
     get_urzon_api_base,
     get_urzon_model,
     load_urzon_api_key,
     resolve_codex_bin,
+    windows_path_to_wsl,
 )
 from mvai.quota import evaluate_gpt_gate, fetch_quota_summary
 from mvai.receipts import ReceiptStore
@@ -193,10 +197,24 @@ def profile_git_diff(
         names_cmd = ["git", "diff", "--no-color", "-z", "--name-only", target]
 
     diff_proc = subprocess.run(
-        diff_cmd, cwd=repo_dir, capture_output=True, text=True, errors="replace", stdin=subprocess.DEVNULL, check=False
+        diff_cmd,
+        cwd=repo_dir,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        stdin=subprocess.DEVNULL,
+        check=False,
     )
     names_proc = subprocess.run(
-        names_cmd, cwd=repo_dir, capture_output=True, text=True, errors="replace", stdin=subprocess.DEVNULL, check=False
+        names_cmd,
+        cwd=repo_dir,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        stdin=subprocess.DEVNULL,
+        check=False,
     )
     if diff_proc.returncode != 0 or names_proc.returncode != 0:
         err_msg = (diff_proc.stderr or names_proc.stderr or "").strip()
@@ -214,6 +232,7 @@ def profile_git_diff(
             cwd=repo_dir,
             capture_output=True,
             text=True,
+            encoding="utf-8",
             errors="replace",
             stdin=subprocess.DEVNULL,
             check=False,
@@ -340,7 +359,7 @@ def _invoke_codex_structured(
 ) -> dict[str, Any]:
     codex_bin = resolve_codex_bin()
     if not codex_bin:
-        raise RuntimeError("Native Linux codex binary not found.")
+        raise RuntimeError("Native Linux/WSL codex binary not found.")
 
     with tempfile.TemporaryDirectory(prefix="mvai_codex_") as tmp:
         tmp_path = Path(tmp)
@@ -348,26 +367,55 @@ def _invoke_codex_structured(
         out_file = tmp_path / "out.json"
         schema_file.write_text(json.dumps(schema, ensure_ascii=False), encoding="utf-8")
 
+        if codex_bin.startswith("wsl:"):
+            parts = codex_bin.split(":", 2)
+            distro = parts[1].strip() if len(parts) >= 3 else ""
+            linux_bin = parts[2].strip() if len(parts) >= 3 else parts[1].strip()
+            unc_distro = extract_wsl_unc_distro(repo_dir) or extract_wsl_unc_distro(repo_dir.resolve())
+            if unc_distro and distro and unc_distro.lower() != distro.lower():
+                if not os.getenv("MVAI_CODEX_BIN", "").strip():
+                    alt = _probe_wsl_codex(distro_override=unc_distro)
+                    if alt and alt.startswith("wsl:"):
+                        _, distro, linux_bin = alt.split(":", 2)
+            try:
+                target_repo = windows_path_to_wsl(repo_dir, target_distro=distro or None)
+                if not target_repo.startswith("/"):
+                    target_repo = windows_path_to_wsl(repo_dir.resolve(), target_distro=distro or None)
+                target_schema = windows_path_to_wsl(schema_file, target_distro=distro or None)
+                target_out = windows_path_to_wsl(out_file, target_distro=distro or None)
+            except ValueError as exc:
+                raise RuntimeError(str(exc)) from exc
+            prefix = ["wsl.exe", *(["-d", distro] if distro else []), "-e", linux_bin]
+        else:
+            target_repo = str(repo_dir)
+            target_schema = str(schema_file)
+            target_out = str(out_file)
+            prefix = [codex_bin]
+
+        codex_model = get_codex_model()
         cmd = [
-            codex_bin,
+            *prefix,
             "exec",
+            *(["-m", codex_model] if codex_model else []),
             "-s",
             "read-only",
             "--ephemeral",
             "--skip-git-repo-check",
             "-C",
-            str(repo_dir),
+            target_repo,
             "-c",
             f'model_reasoning_effort="{effort}"',
             "--output-schema",
-            str(schema_file),
+            target_schema,
             "-o",
-            str(out_file),
+            target_out,
             prompt,
         ]
         run_kwargs: dict[str, Any] = {
             "capture_output": True,
             "text": True,
+            "encoding": "utf-8",
+            "errors": "replace",
             "timeout": timeout_sec,
             "check": False,
         }

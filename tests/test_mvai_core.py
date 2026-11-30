@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 from mvai.claude_bridge import ClaudeDispatchResult, build_claude_frontend_brief, dispatch_claude_ui
 from mvai.cli import main as cli_main
+from mvai.config import _detect_wsl_distro, windows_path_to_wsl
 from mvai.gpt_engine import (
     REVIEW_JSON_SCHEMA,
     DiffProfile,
@@ -259,11 +260,163 @@ class HookGateTests(unittest.TestCase):
             repo = Path(tmp) / "repo"
             repo.mkdir()
             self._init_git_repo(repo)
-            os.symlink(secret_file, repo / "leak_link.py")
+            try:
+                os.symlink(secret_file, repo / "leak_link.py")
+            except OSError as exc:
+                if getattr(exc, "winerror", None) == 1314:
+                    self.skipTest("Windows symlink creation requires Developer Mode / SeCreateSymbolicLinkPrivilege")
+                raise
 
             prof = profile_git_diff(repo, staged_only=False)
             self.assertNotIn("SUPER_SECRET_PRIVATE_KEY_999", prof.diff_text)
             self.assertIn("new file mode 120000", prof.diff_text)
+
+    def test_windows_powershell_paths_and_set_location_work_in_hook_gate(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "sub" / "repo"
+            cache = Path(tmp) / "cache"
+            root.mkdir(parents=True)
+            self._init_git_repo(root)
+            store = ReceiptStore(cache)
+            store.arm_conversation("win-ps-conv")
+
+            (root / "app.py").write_text("def add(a, b):\n    return a + b + 5\n", encoding="utf-8")
+            (root / "service.py").write_text("def run():\n    return 5\n", encoding="utf-8")
+            subprocess.run(["git", "add", "app.py", "service.py"], cwd=root, check=True)
+
+            win_style_root = str(root).replace("/", "\\") if os.name == "nt" else str(root)
+            ps_cmd = f'Set-Location {win_style_root}; git.exe commit -m "feat: windows gate"'
+
+            res_deny = evaluate_pre_tool_use(
+                {
+                    "conversationId": "win-ps-conv",
+                    "cwd": str(Path(tmp)),
+                    "toolCall": {"name": "run_command", "args": {"CommandLine": ps_cmd}},
+                },
+                store,
+                windows_shell=True,
+            )
+            self.assertEqual(res_deny["decision"], "deny")
+            self.assertIn("mvai review", res_deny["reason"])
+
+            # POSIX Bash backslash escape (`g\it commit`) must still be blocked when windows_shell=False!
+            res_posix_escape = evaluate_pre_tool_use(
+                {
+                    "conversationId": "win-ps-conv",
+                    "cwd": str(root),
+                    "toolCall": {"name": "run_command", "args": {"CommandLine": r"g\it commit -m 'sneaky'"}},
+                },
+                store,
+                windows_shell=False,
+            )
+            self.assertEqual(res_posix_escape["decision"], "deny")
+
+            prof = profile_git_diff(root, staged_only=True)
+            store.record_review(root, diff_hash=prof.diff_hash, findings=[])
+            res_allow = evaluate_pre_tool_use(
+                {
+                    "conversationId": "win-ps-conv",
+                    "cwd": str(Path(tmp)),
+                    "toolCall": {"name": "run_command", "args": {"CommandLine": ps_cmd}},
+                },
+                store,
+                windows_shell=True,
+            )
+            self.assertEqual(res_allow["decision"], "allow")
+
+            # Trailing backslash before `;` or space must NOT swallow the separator in PowerShell mode
+            res_trailing_slash = evaluate_pre_tool_use(
+                {
+                    "conversationId": "win-ps-conv",
+                    "cwd": str(Path(tmp)),
+                    "toolCall": {
+                        "name": "run_command",
+                        "args": {"CommandLine": f"Set-Location {win_style_root}\\; git.exe commit -am sneaky"},
+                    },
+                },
+                store,
+                windows_shell=True,
+            )
+            self.assertEqual(res_trailing_slash["decision"], "deny")
+
+            # `.mvai-enforce` in initial_cwd must NOT be bypassed by `$PWD` or unresolved PowerShell expressions
+            (root / ".mvai-enforce").write_text("", encoding="utf-8")
+            (root / "app.py").write_text("def add(a, b):\n    return a + b + 42\n", encoding="utf-8")
+            subprocess.run(["git", "add", "app.py"], cwd=root, check=True)
+            res_pwd_enforce = evaluate_pre_tool_use(
+                {
+                    "conversationId": "unarmed-enforce-conv",
+                    "cwd": str(root),
+                    "toolCall": {
+                        "name": "run_command",
+                        "args": {"CommandLine": "Set-Location -Path $PWD; git.exe commit -m feat"},
+                    },
+                },
+                store,
+                windows_shell=True,
+            )
+            self.assertEqual(res_pwd_enforce["decision"], "deny")
+
+            # Clean decoy repo test:
+            # 1) POSIX mode must NOT treat `Set-Location <clean>; git commit` as changing directory!
+            # 2) Windows mode `git -C <clean> -C $PWD commit` must resolve `$PWD` to shell `cwd` (dirty `root`), not `<clean>`!
+            clean_repo = Path(tmp) / "clean_repo"
+            clean_repo.mkdir()
+            self._init_git_repo(clean_repo)
+
+            res_posix_set_loc = evaluate_pre_tool_use(
+                {
+                    "conversationId": "win-ps-conv",
+                    "cwd": str(root),
+                    "toolCall": {
+                        "name": "run_command",
+                        "args": {"CommandLine": f"Set-Location {clean_repo}; git commit -m ship"},
+                    },
+                },
+                store,
+                windows_shell=False,
+            )
+            self.assertEqual(res_posix_set_loc["decision"], "deny")
+
+            res_double_dash_c_pwd = evaluate_pre_tool_use(
+                {
+                    "conversationId": "win-ps-conv",
+                    "cwd": str(root),
+                    "toolCall": {
+                        "name": "run_command",
+                        "args": {"CommandLine": f"git.exe -C {clean_repo} -C $PWD commit -m ship"},
+                    },
+                },
+                store,
+                windows_shell=True,
+            )
+            self.assertEqual(res_double_dash_c_pwd["decision"], "deny")
+
+            # PowerShell `. git.exe commit ...` dot operator and trailing `cd -` after `.mvai-enforce` repo must deny!
+            res_dot_op = evaluate_pre_tool_use(
+                {
+                    "conversationId": "win-ps-conv",
+                    "cwd": str(root),
+                    "toolCall": {"name": "run_command", "args": {"CommandLine": ". git.exe commit -am ship"}},
+                },
+                store,
+                windows_shell=True,
+            )
+            self.assertEqual(res_dot_op["decision"], "deny")
+
+            res_trailing_cd_dash = evaluate_pre_tool_use(
+                {
+                    "conversationId": "unarmed-enforce-conv",
+                    "cwd": str(clean_repo),
+                    "toolCall": {
+                        "name": "run_command",
+                        "args": {"CommandLine": f"cd {root.as_posix()} && git commit -m ship; cd -"},
+                    },
+                },
+                store,
+                windows_shell=False,
+            )
+            self.assertEqual(res_trailing_cd_dash["decision"], "deny")
 
 
 class ClaudeBridgeAndGptFailoverTests(unittest.TestCase):
@@ -436,6 +589,48 @@ class ClaudeBridgeAndGptFailoverTests(unittest.TestCase):
             self.assertIn("READ-ONLY", brief.upper())
             self.assertNotIn("Implement or polish ONLY", brief)
             self.assertIn("DESIGN.md", brief)
+
+    def test_wsl_codex_bridge_translates_windows_paths_cleanly(self) -> None:
+        self.assertEqual(windows_path_to_wsl(r"D:\Projects\multi-vendor-AI"), "/mnt/d/Projects/multi-vendor-AI")
+        self.assertEqual(
+            windows_path_to_wsl(r"\\wsl.localhost\Ubuntu-24.04\home\jlap\repo", target_distro="Ubuntu-24.04"),
+            "/home/jlap/repo",
+        )
+        with self.assertRaises(ValueError):
+            windows_path_to_wsl(r"\\wsl.localhost\Debian\home\user\repo", target_distro="Ubuntu-24.04")
+        self.assertEqual(windows_path_to_wsl("/home/jy/Projects/multi-vendor-AI"), "/home/jy/Projects/multi-vendor-AI")
+
+        with patch.dict(os.environ, {"MVAI_WSL_DISTRO": ""}, clear=False), patch(
+            "mvai.config.shutil.which", return_value="C:\\Windows\\System32\\wsl.exe"
+        ), patch(
+            "mvai.config.subprocess.run", side_effect=subprocess.TimeoutExpired(cmd=["wsl.exe"], timeout=5)
+        ):
+            self.assertIsNone(_detect_wsl_distro())
+
+        captured_cmd: list[str] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            real_tmp = Path(tmp)
+
+            def fake_wsl_run_with_out(cmd, **kwargs):
+                captured_cmd.extend(cmd)
+                (real_tmp / "out.json").write_text('{"summary":"wsl bridge ok","findings":[]}', encoding="utf-8")
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            with patch(
+                "mvai.gpt_engine.resolve_codex_bin",
+                return_value="wsl:Ubuntu-24.04:/home/jlap/.local/bin/codex",
+            ), patch("mvai.gpt_engine.tempfile.TemporaryDirectory") as mock_tmp, patch(
+                "mvai.gpt_engine.subprocess.run", side_effect=fake_wsl_run_with_out
+            ):
+                mock_tmp.return_value.__enter__.return_value = str(real_tmp)
+                mock_tmp.return_value.__exit__.return_value = False
+                res = _invoke_codex_structured(Path("."), "Audit", REVIEW_JSON_SCHEMA, effort="high")
+
+        self.assertEqual(res["summary"], "wsl bridge ok")
+        self.assertEqual(captured_cmd[:5], ["wsl.exe", "-d", "Ubuntu-24.04", "-e", "/home/jlap/.local/bin/codex"])
+        self.assertIn("gpt-6.2-astra", captured_cmd)
+        c_idx = captured_cmd.index("-C") + 1
+        self.assertTrue(captured_cmd[c_idx].startswith("/"))
 
 
 if __name__ == "__main__":

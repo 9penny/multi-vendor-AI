@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shlex
 import subprocess
 from dataclasses import dataclass
@@ -9,6 +10,10 @@ from typing import Any
 
 from mvai.gpt_engine import profile_git_diff
 from mvai.receipts import ReceiptStore
+
+_PS_ENV_VAR_RE = re.compile(r"\$(?:env:([A-Za-z_][A-Za-z0-9_]*)|\{env:([^}]+)\})", re.IGNORECASE)
+_PS_PWD_PREFIX_RE = re.compile(r"^\$(?:pwd|\{pwd\})(?=[\\/]|$)", re.IGNORECASE)
+_UNEXPANDED_VAR_RE = re.compile(r"\$(?:[A-Za-z_{])|%[A-Za-z_][A-Za-z0-9_]*%")
 
 COMMIT_ARG_TAKING_LONG = {
     "--author",
@@ -35,9 +40,27 @@ class ParsedCommitInvocation:
     mutates_index_inline: bool
 
 
-def _resolve_dir(base_dir: Path, raw_arg: str) -> Path:
-    expanded = Path(os.path.expandvars(os.path.expanduser(raw_arg)))
-    return expanded if expanded.is_absolute() else (base_dir / expanded)
+def _resolve_dir(
+    base_dir: Path,
+    raw_arg: str,
+    windows_shell: bool = False,
+    shell_pwd: Path | None = None,
+) -> tuple[Path, bool]:
+    candidate = raw_arg
+    if windows_shell:
+        eff_pwd = shell_pwd if shell_pwd is not None else base_dir
+        if candidate.lower() in ("$pwd", "${pwd}"):
+            return (eff_pwd, False)
+        candidate = _PS_PWD_PREFIX_RE.sub(lambda _: str(eff_pwd), candidate)
+        candidate = _PS_ENV_VAR_RE.sub(
+            lambda m: os.environ.get(m.group(1) or m.group(2) or "", m.group(0)),
+            candidate,
+        )
+    expanded_str = os.path.expandvars(os.path.expanduser(candidate))
+    has_unresolved = bool(_UNEXPANDED_VAR_RE.search(expanded_str))
+    expanded = Path(expanded_str)
+    resolved = expanded if expanded.is_absolute() else (base_dir / expanded)
+    return (resolved, has_unresolved)
 
 
 def _resolve_git_root(cwd: Path) -> Path | None:
@@ -48,6 +71,8 @@ def _resolve_git_root(cwd: Path) -> Path | None:
         cwd=cwd,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         stdin=subprocess.DEVNULL,
         check=False,
     )
@@ -57,7 +82,31 @@ def _resolve_git_root(cwd: Path) -> Path | None:
     return Path(out) if out else None
 
 
-def _has_unquoted_command_substitution(cmd_line: str) -> bool:
+def _normalize_exe_name(tok: str) -> str:
+    base = os.path.basename(tok.replace("\\", "/")).lower()
+    for ext in (".exe", ".cmd", ".bat", ".ps1"):
+        if base.endswith(ext) and len(base) > len(ext):
+            return base[: -len(ext)]
+    return base
+
+
+def _protect_windows_backslashes(s: str) -> str:
+    """Double all backslashes outside single quotes so POSIX shlex treats PowerShell `\\` literally."""
+    out: list[str] = []
+    in_single = False
+    for ch in s:
+        if ch == "'":
+            in_single = not in_single
+            out.append(ch)
+            continue
+        if not in_single and ch == "\\":
+            out.append("\\\\")
+            continue
+        out.append(ch)
+    return "".join(out)
+
+
+def _has_unquoted_command_substitution(cmd_line: str, windows_shell: bool = False) -> bool:
     """Detect `...` or $(...) outside single quotes."""
     in_single = False
     escaped = False
@@ -68,7 +117,7 @@ def _has_unquoted_command_substitution(cmd_line: str) -> bool:
             escaped = False
             i += 1
             continue
-        if ch == "\\" and not in_single:
+        if ch == "\\" and not in_single and not windows_shell:
             escaped = True
             i += 1
             continue
@@ -85,10 +134,11 @@ def _has_unquoted_command_substitution(cmd_line: str) -> bool:
     return False
 
 
-def _split_shell_segments(cmd_line: str) -> tuple[list[list[str]], bool]:
-    """Quote-aware POSIX shell splitter using shlex punctuation_chars."""
+def _split_shell_segments(cmd_line: str, windows_shell: bool = False) -> tuple[list[list[str]], bool]:
+    """Quote-aware shell splitter using shlex punctuation_chars (preserving Windows path slashes on Windows)."""
     normalized = cmd_line.replace("\r\n", "\n")
-    lines_joined = normalized.replace("\n", " ; ")
+    joined_raw = normalized.replace("\n", " ; ")
+    lines_joined = _protect_windows_backslashes(joined_raw) if windows_shell else joined_raw
     lex = shlex.shlex(lines_joined, posix=True, punctuation_chars=";&|()")
     lex.whitespace_split = True
 
@@ -135,21 +185,45 @@ def _strip_leading_env(tokens: list[str]) -> tuple[list[str], dict[str, str]]:
     return (tokens[idx:], env_vars)
 
 
-def _parse_git_head(tokens: list[str], cur_dir: Path) -> tuple[Path, str | None, list[str], bool] | None:
+def _parse_git_head(
+    tokens: list[str],
+    cur_dir: Path,
+    windows_shell: bool = False,
+) -> tuple[Path, str | None, list[str], bool] | None:
     """Parse `git [global-opts] <subcmd> [subcmd-args...]` -> `(dir, subcmd, rest, has_repo_override)`."""
-    if not tokens or os.path.basename(tokens[0]) != "git":
+    if not tokens:
         return None
+    if windows_shell:
+        if _normalize_exe_name(tokens[0]) != "git":
+            return None
+    else:
+        if os.path.basename(tokens[0]) != "git":
+            return None
     idx = 1
     git_dir = cur_dir
     has_repo_override = False
     while idx < len(tokens):
         tok = tokens[idx]
         if tok == "-C" and idx + 1 < len(tokens):
-            git_dir = _resolve_dir(git_dir, tokens[idx + 1])
+            git_dir, unresolved = _resolve_dir(
+                git_dir,
+                tokens[idx + 1],
+                windows_shell=windows_shell,
+                shell_pwd=cur_dir,
+            )
+            if unresolved:
+                has_repo_override = True
             idx += 2
             continue
         if tok.startswith("-C") and len(tok) > 2:
-            git_dir = _resolve_dir(git_dir, tok[2:])
+            git_dir, unresolved = _resolve_dir(
+                git_dir,
+                tok[2:],
+                windows_shell=windows_shell,
+                shell_pwd=cur_dir,
+            )
+            if unresolved:
+                has_repo_override = True
             idx += 1
             continue
         if tok in ("--git-dir", "--work-tree", "--namespace") and idx + 1 < len(tokens):
@@ -236,12 +310,17 @@ def _parse_commit_subcommand(
     )
 
 
-def _extract_commit_invocations(cmd_line: str, initial_cwd: Path) -> tuple[list[ParsedCommitInvocation], bool]:
-    if "commit" not in cmd_line:
+def _extract_commit_invocations(
+    cmd_line: str,
+    initial_cwd: Path,
+    windows_shell: bool = False,
+) -> tuple[list[ParsedCommitInvocation], bool]:
+    deobfuscated = cmd_line.replace("\\", "").replace("`", "").lower()
+    if "commit" not in deobfuscated:
         return ([], False)
 
-    segments, bad_syntax = _split_shell_segments(cmd_line)
-    has_cmd_sub = _has_unquoted_command_substitution(cmd_line)
+    segments, bad_syntax = _split_shell_segments(cmd_line, windows_shell=windows_shell)
+    has_cmd_sub = _has_unquoted_command_substitution(cmd_line, windows_shell=windows_shell)
 
     cur_dir = initial_cwd
     saw_preceding_action = False
@@ -253,25 +332,71 @@ def _extract_commit_invocations(cmd_line: str, initial_cwd: Path) -> tuple[list[
         if not tokens:
             continue
 
-        exe = os.path.basename(tokens[0])
-        if exe in ("sh", "bash", "zsh", "dash", "ksh", "python", "python3", "perl", "ruby", "node", "eval", "if", "for", "while", "until", "case"):
+        exe = _normalize_exe_name(tokens[0]) if windows_shell else os.path.basename(tokens[0])
+        if exe in (
+            ".",
+            "source",
+            "sh",
+            "bash",
+            "zsh",
+            "dash",
+            "ksh",
+            "pwsh",
+            "powershell",
+            "cmd",
+            "wsl",
+            "python",
+            "python3",
+            "perl",
+            "ruby",
+            "node",
+            "eval",
+            "if",
+            "for",
+            "while",
+            "until",
+            "case",
+        ):
             saw_shell_wrapper = True
             saw_preceding_action = True
             continue
 
-        if tokens[0] in ("cd", "pushd") and len(tokens) >= 2:
+        if windows_shell and exe in ("cd", "pushd", "set-location", "sl", "chdir") and len(tokens) >= 2:
             if has_cmd_sub:
-                return ([], True)
-            cur_dir = _resolve_dir(cur_dir, tokens[1])
+                return (commits, True)
+            arg_idx = 1
+            if arg_idx + 1 < len(tokens) and tokens[arg_idx].lower() in ("-path", "-literalpath", "/d"):
+                arg_idx += 1
+            if arg_idx != len(tokens) - 1 or tokens[arg_idx].startswith("-"):
+                return (commits, True)
+            next_dir, unresolved_dir = _resolve_dir(
+                cur_dir,
+                tokens[arg_idx],
+                windows_shell=True,
+                shell_pwd=cur_dir,
+            )
+            if unresolved_dir or not next_dir.is_dir():
+                return (commits, True)
+            cur_dir = next_dir
             continue
 
-        git_head = _parse_git_head(tokens, cur_dir)
+        if not windows_shell and tokens[0] in ("cd", "pushd") and len(tokens) >= 2:
+            if has_cmd_sub or len(tokens) != 2 or tokens[1].startswith("-"):
+                return (commits, True)
+            next_dir, unresolved_dir = _resolve_dir(cur_dir, tokens[1], windows_shell=False)
+            if unresolved_dir or not next_dir.is_dir():
+                return (commits, True)
+            cur_dir = next_dir
+            continue
+
+        git_head = _parse_git_head(tokens, cur_dir, windows_shell=windows_shell)
         if git_head is None:
             saw_preceding_action = True
             continue
         git_dir, subcmd, rest, has_repo_override = git_head
         has_git_env_override = any(k.startswith("GIT_") for k in env_vars)
-        if subcmd == "commit":
+        is_commit = (subcmd or "").lower() == "commit" if windows_shell else (subcmd == "commit")
+        if is_commit:
             inv = _parse_commit_subcommand(
                 git_dir,
                 rest,
@@ -282,7 +407,7 @@ def _extract_commit_invocations(cmd_line: str, initial_cwd: Path) -> tuple[list[
         else:
             saw_preceding_action = True
 
-    if (commits or "commit" in cmd_line) and (bad_syntax or saw_shell_wrapper or has_cmd_sub):
+    if (commits or "commit" in deobfuscated) and (bad_syntax or saw_shell_wrapper or has_cmd_sub):
         return ([], True)
 
     return (commits, False)
@@ -294,7 +419,11 @@ def _is_trivial_profile(prof: Any) -> bool:
     return prof.code_files == 0 or (prof.code_files == 1 and prof.changed_lines < 40)
 
 
-def evaluate_pre_tool_use(payload: dict[str, Any], store: ReceiptStore) -> dict[str, Any]:
+def evaluate_pre_tool_use(
+    payload: dict[str, Any],
+    store: ReceiptStore,
+    windows_shell: bool | None = None,
+) -> dict[str, Any]:
     """Fast-path Antigravity PreToolUse gate: enforces exact staged-index review receipts."""
     tool_call = payload.get("toolCall") if isinstance(payload.get("toolCall"), dict) else {}
     if tool_call.get("name") != "run_command":
@@ -303,22 +432,23 @@ def evaluate_pre_tool_use(payload: dict[str, Any], store: ReceiptStore) -> dict[
     args = tool_call.get("args") if isinstance(tool_call.get("args"), dict) else {}
     cmd_line = str(args.get("CommandLine") or "")
 
-    if "commit" not in cmd_line:
+    if "commit" not in cmd_line.replace("\\", "").replace("`", "").lower():
         return {"decision": "allow"}
 
     if os.getenv("MVAI_SKIP_REVIEW") == "1":
         return {"decision": "allow"}
 
+    is_win_shell = (os.name == "nt") if windows_shell is None else bool(windows_shell)
     initial_cwd = Path(str(payload.get("cwd") or os.getcwd()))
     conv_id = str(payload.get("conversationId") or "").strip()
-    commits, suspicious = _extract_commit_invocations(cmd_line, initial_cwd)
+    commits, suspicious = _extract_commit_invocations(cmd_line, initial_cwd, windows_shell=is_win_shell)
 
     # Check whether opt-in enforcement applies at all before rejecting shell syntax or running diff checks:
     # Only enforce when this conversation explicitly armed `mvai` OR the target repo opted in via `.mvai-enforce`.
     conv_armed = store.is_conversation_armed(conv_id)
     if not conv_armed:
         any_repo_enforced = False
-        probe_dirs = [inv.target_dir for inv in commits] or [initial_cwd]
+        probe_dirs = [initial_cwd, *(inv.target_dir for inv in commits)]
         for d in probe_dirs:
             r = _resolve_git_root(d)
             if r is not None and (r / ".mvai-enforce").exists():

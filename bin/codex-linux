@@ -1,12 +1,175 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ -n "${MVAI_CODEX_BIN:-}" && -x "${MVAI_CODEX_BIN}" ]]; then
+if [[ -n "${MVAI_CODEX_BIN:-}" && -f "${MVAI_CODEX_BIN}" && -x "${MVAI_CODEX_BIN}" ]]; then
   exec "${MVAI_CODEX_BIN}" "$@"
 fi
 
-best="$(ls -1d "$HOME"/.vscode-server/extensions/openai.chatgpt-*/bin/linux-*/codex "$HOME"/.antigravity-server/extensions/openai.chatgpt-*/bin/linux-*/codex 2>/dev/null | sort -V | tail -n 1 || true)"
-if [[ -n "$best" && -x "$best" ]]; then
+is_reentry="${_MVAI_CODEX_LINUX_REENTRY:-0}"
+best=""
+from_direct=0
+
+if command -v python3 >/dev/null 2>&1; then
+  out="$(python3 -I - "$0" "${HOME:-}" "$is_reentry" <<'PY'
+from concurrent.futures import ThreadPoolExecutor, wait
+import glob
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+self_real = os.path.realpath(sys.argv[1])
+home = sys.argv[2] if len(sys.argv) > 2 and sys.argv[2] else os.path.expanduser("~")
+is_reentry = (sys.argv[3] == "1") if len(sys.argv) > 3 else False
+
+if not is_reentry:
+    direct_first = [
+        f"{home}/.local/bin/codex",
+        f"{home}/.codex/packages/standalone/current/bin/codex",
+    ]
+    which_codex = shutil.which("codex")
+    if which_codex and not which_codex.startswith("/mnt/"):
+        direct_first.insert(0, which_codex)
+    for p in direct_first:
+        if os.path.isfile(p) and os.access(p, os.X_OK) and os.path.realpath(p) != self_real:
+            print("DIRECT\t" + p)
+            raise SystemExit(0)
+else:
+    standalone = f"{home}/.codex/packages/standalone/current/bin/codex"
+    if os.path.isfile(standalone) and os.access(standalone, os.X_OK) and os.path.realpath(standalone) != self_real:
+        print("NATIVE\t" + standalone)
+        raise SystemExit(0)
+
+eh = glob.escape(home)
+patterns = [
+    f"{eh}/.nvm/versions/node/*/lib/node_modules/@openai/codex/node_modules/@openai/codex-linux-*/vendor/*/bin/codex",
+    f"{eh}/.nvm/versions/node/*/lib/node_modules/@openai/codex/node_modules/@openai/codex-linux-*/vendor/*/codex/codex",
+    f"{eh}/.nvm/versions/node/*/lib/node_modules/@openai/codex/vendor/*/bin/codex",
+    f"{eh}/.nvm/versions/node/*/lib/node_modules/@openai/codex/vendor/*/codex/codex",
+    f"{eh}/.vscode-server/extensions/openai.chatgpt-*/bin/linux-*/codex",
+    f"{eh}/.antigravity-server/extensions/openai.chatgpt-*/bin/linux-*/codex",
+]
+
+rx = re.compile(r"(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?")
+num_rx = re.compile(r"\d+")
+
+
+def semver_key(text: str):
+    m = rx.search(text or "")
+    if not m:
+        return None
+    pre = m.group(4)
+    if not pre:
+        return (int(m.group(1)), int(m.group(2)), int(m.group(3)), 1, ())
+    toks = tuple((0, int(t)) if t.isdigit() else (1, t) for t in pre.split("."))
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3)), 0, toks)
+
+
+def path_num_key(path_str: str):
+    return tuple(int(x) for x in num_rx.findall(path_str))
+
+
+def probe_one(cand: str):
+    try:
+        r = subprocess.run(
+            [cand, "--version"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            stdin=subprocess.DEVNULL,
+            timeout=1.5,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if r.returncode != 0:
+        return None
+    return semver_key((r.stdout or "") + " " + (r.stderr or ""))
+
+
+cands = list(
+    dict.fromkeys(
+        p
+        for pat in patterns
+        for p in glob.glob(pat)
+        if os.path.isfile(p) and os.access(p, os.X_OK) and os.path.realpath(p) != self_real
+    )
+)
+best = None
+if cands:
+    pool = ThreadPoolExecutor(max_workers=min(8, len(cands)))
+    try:
+        fut_map = {pool.submit(probe_one, p): p for p in cands}
+        done, _ = wait(fut_map.keys(), timeout=2.6)
+        for fut in done:
+            p = fut_map[fut]
+            try:
+                ver = fut.result()
+            except Exception:
+                continue
+            if ver is None:
+                continue
+            score = (ver, path_num_key(p), p)
+            if best is None or score > best[0]:
+                best = (score, p)
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+
+if best is not None:
+    print("NATIVE\t" + best[1])
+PY
+)"
+  if [[ "$out" == DIRECT$'\t'* ]]; then
+    best="${out#DIRECT$'\t'}"
+    from_direct=1
+  elif [[ "$out" == NATIVE$'\t'* ]]; then
+    best="${out#NATIVE$'\t'}"
+  fi
+else
+  standalone="${HOME:-}/.codex/packages/standalone/current/bin/codex"
+  if [[ "$is_reentry" != "1" ]]; then
+    p_which="$(command -v codex 2>/dev/null || true)"
+    for d in "$p_which" "${HOME:-}/.local/bin/codex" "$standalone"; do
+      if [[ -z "$d" || "$d" == /mnt/* || ! -f "$d" || ! -x "$d" || "$d" -ef "$0" ]]; then
+        continue
+      fi
+      best="$d"
+      from_direct=1
+      break
+    done
+  elif [[ -f "$standalone" && -x "$standalone" && ! "$standalone" -ef "$0" ]]; then
+    best="$standalone"
+  fi
+
+  if [[ -z "$best" ]]; then
+    shopt -s nullglob
+    shell_cands=(
+      "${HOME:-}"/.nvm/versions/node/*/lib/node_modules/@openai/codex/node_modules/@openai/codex-linux-*/vendor/*/bin/codex
+      "${HOME:-}"/.nvm/versions/node/*/lib/node_modules/@openai/codex/node_modules/@openai/codex-linux-*/vendor/*/codex/codex
+      "${HOME:-}"/.nvm/versions/node/*/lib/node_modules/@openai/codex/vendor/*/bin/codex
+      "${HOME:-}"/.nvm/versions/node/*/lib/node_modules/@openai/codex/vendor/*/codex/codex
+      "${HOME:-}"/.vscode-server/extensions/openai.chatgpt-*/bin/linux-*/codex
+      "${HOME:-}"/.antigravity-server/extensions/openai.chatgpt-*/bin/linux-*/codex
+    )
+    shopt -u nullglob
+    exec_list=()
+    for c in "${shell_cands[@]}"; do
+      if [[ -f "$c" && -x "$c" && ! "$c" -ef "$0" ]]; then
+        exec_list+=("$c")
+      fi
+    done
+    if [[ "${#exec_list[@]}" -gt 0 ]]; then
+      best="$(printf '%s\n' "${exec_list[@]}" | sort -V | tail -n 1 || true)"
+    fi
+  fi
+fi
+
+if [[ -n "$best" && -f "$best" && -x "$best" ]]; then
+  if [[ "$from_direct" -eq 1 ]]; then
+    export _MVAI_CODEX_LINUX_REENTRY=1
+  fi
   exec "$best" "$@"
 fi
 

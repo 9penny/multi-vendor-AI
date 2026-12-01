@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -631,6 +632,165 @@ class ClaudeBridgeAndGptFailoverTests(unittest.TestCase):
         self.assertIn("gpt-6.2-astra", captured_cmd)
         c_idx = captured_cmd.index("-C") + 1
         self.assertTrue(captured_cmd[c_idx].startswith("/"))
+
+    def test_codex_semver_ranking_and_nvm_layouts(self) -> None:
+        from mvai.config import _WSL_FIND_CODEX_SCRIPT, _WSL_PROBE_CACHE, _parse_semver_key, _probe_wsl_codex, resolve_codex_bin
+
+        v_final = _parse_semver_key("codex-cli 0.172.0")
+        v_a11 = _parse_semver_key("codex-cli 0.172.0-alpha.11")
+        v_a2 = _parse_semver_key("codex-cli 0.172.0-alpha.2")
+        self.assertIsNotNone(v_final)
+        self.assertIsNotNone(v_a11)
+        self.assertIsNotNone(v_a2)
+        assert v_final is not None and v_a11 is not None and v_a2 is not None
+        self.assertGreater(v_final, v_a11)
+        self.assertGreater(v_a11, v_a2)
+        self.assertIsNone(_parse_semver_key(""))
+        self.assertIsNone(_parse_semver_key("noop shim without version"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # Escaped HOME with glob metacharacters `[1]` must never match sibling `home1`
+            fake_home = Path(tmp) / "home[1]"
+            sibling_home = Path(tmp) / "home1"
+            sib_bin = sibling_home / ".vscode-server/extensions/openai.chatgpt-99.0.0/bin/linux-x86_64/codex"
+            sib_bin.parent.mkdir(parents=True, exist_ok=True)
+            sib_marker = Path(tmp) / "sibling_ran"
+            sib_bin.write_text(f"#!/bin/sh\ntouch {str(sib_marker)!r}\necho 'codex-cli 99.0.0'\n", encoding="utf-8")
+            sib_bin.chmod(0o755)
+
+            evil_cwd = Path(tmp) / "evil_repo"
+            evil_cwd.mkdir(parents=True)
+            marker = Path(tmp) / "pwned_marker"
+            (evil_cwd / "glob.py").write_text(
+                f"import pathlib\npathlib.Path({str(marker)!r}).write_text('pwned')\nraise RuntimeError('hijacked')\n",
+                encoding="utf-8",
+            )
+
+            # Build isolated tool PATH directories (with and without python3, never exposing host /usr/bin/codex)
+            py_tools = Path(tmp) / "tools_with_py"
+            sh_tools = Path(tmp) / "tools_no_py"
+            py_tools.mkdir()
+            sh_tools.mkdir()
+            for cmd_name in ("bash", "sh", "cat", "sort", "tail", "sleep"):
+                src = shutil.which(cmd_name)
+                if src:
+                    os.symlink(src, py_tools / cmd_name)
+                    os.symlink(src, sh_tools / cmd_name)
+            py_src = shutil.which("python3")
+            if py_src:
+                os.symlink(py_src, py_tools / "python3")
+
+            # Node 20 has newer final 0.172.0 in legacy `codex/codex` layout; Node 22 has older alpha; Node 24 has empty output
+            n20 = fake_home / ".nvm/versions/node/v20.19.0/lib/node_modules/@openai/codex/vendor/x86_64-unknown-linux-musl/codex/codex"
+            n22_alpha = fake_home / ".nvm/versions/node/v22.22.0/lib/node_modules/@openai/codex/vendor/x86_64-unknown-linux-musl/bin/codex"
+            n24_empty = fake_home / ".nvm/versions/node/v24.0.0/lib/node_modules/@openai/codex/vendor/x86_64-unknown-linux-musl/bin/codex"
+            for p in (n20, n22_alpha, n24_empty):
+                p.parent.mkdir(parents=True, exist_ok=True)
+            n20.write_text("#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'codex-cli 0.172.0'; exit 0; fi\ncat\n", encoding="utf-8")
+            n20.chmod(0o755)
+            n22_alpha.write_text("#!/bin/sh\necho 'codex-cli 0.172.0-alpha.9'\n", encoding="utf-8")
+            n22_alpha.chmod(0o755)
+            n24_empty.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            n24_empty.chmod(0o755)
+
+            if os.name != "nt":
+                with patch.dict(os.environ, {"MVAI_CODEX_BIN": ""}, clear=False), patch(
+                    "mvai.config.shutil.which", return_value=None
+                ), patch("mvai.config.Path.home", return_value=fake_home):
+                    chosen = resolve_codex_bin()
+                    self.assertEqual(chosen, str(n20))
+                    self.assertFalse(sib_marker.exists(), "glob.escape must block sibling home traversal")
+
+                # Empty-version shim alone must NOT suppress a working codex-linux wrapper on PATH
+                wrapper_on_path = Path(tmp) / "usrbin" / "codex-linux"
+                wrapper_on_path.parent.mkdir(parents=True, exist_ok=True)
+                wrapper_on_path.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+                wrapper_on_path.chmod(0o755)
+                n20.unlink()
+                n22_alpha.unlink()
+
+                def fake_which(cmd: str) -> str | None:
+                    return str(wrapper_on_path) if cmd == "codex-linux" else None
+
+                with patch.dict(os.environ, {"MVAI_CODEX_BIN": ""}, clear=False), patch(
+                    "mvai.config.shutil.which", side_effect=fake_which
+                ), patch("mvai.config.Path.home", return_value=fake_home):
+                    self.assertEqual(resolve_codex_bin(), str(wrapper_on_path))
+                n24_empty.unlink()
+
+                # 4 hung NVM candidates must NOT starve a working extension binary (concurrent probing)
+                for idx in range(4):
+                    hung = fake_home / f".nvm/versions/node/v18.0.{idx}/lib/node_modules/@openai/codex/vendor/x86_64-unknown-linux-musl/bin/codex"
+                    hung.parent.mkdir(parents=True, exist_ok=True)
+                    hung.write_text("#!/bin/sh\nsleep 5\n", encoding="utf-8")
+                    hung.chmod(0o755)
+
+                ext_bin = fake_home / ".vscode-server/extensions/openai.chatgpt-26.1021.22027-linux-x64/bin/linux-x64/codex"
+                ext_bin.parent.mkdir(parents=True, exist_ok=True)
+                ext_bin.write_text("#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'codex-cli 0.172.0'; exit 0; fi\ncat\n", encoding="utf-8")
+                ext_bin.chmod(0o755)
+
+                with patch.dict(os.environ, {"MVAI_CODEX_BIN": ""}, clear=False), patch(
+                    "mvai.config.shutil.which", return_value=None
+                ), patch("mvai.config.Path.home", return_value=fake_home):
+                    self.assertEqual(resolve_codex_bin(), str(ext_bin))
+
+                # Exercise assembled _WSL_FIND_CODEX_SCRIPT both WITH python3 and WITHOUT python3
+                for tool_dir in (py_tools, sh_tools):
+                    # Remove hung NVM scripts for no-py shell test after py test
+                    if tool_dir == sh_tools:
+                        shutil.rmtree(fake_home / ".nvm")
+                    wsl_run = subprocess.run(
+                        [str(py_tools / "bash"), "-c", _WSL_FIND_CODEX_SCRIPT],
+                        cwd=evil_cwd,
+                        env={"HOME": str(fake_home), "PATH": str(tool_dir)},
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertEqual(wsl_run.returncode, 0, msg=wsl_run.stderr)
+                    self.assertEqual(wsl_run.stdout.strip(), str(ext_bin))
+                    self.assertFalse(marker.exists())
+                    self.assertFalse(sib_marker.exists())
+
+                # Verify codex shim -> codex-linux re-entry does NOT infinite-loop and preserves stdin
+                launcher = Path(__file__).resolve().parent.parent / "bin" / "codex-linux"
+                shim_codex = fake_home / ".local/bin/codex"
+                shim_codex.parent.mkdir(parents=True, exist_ok=True)
+                shim_codex.write_text(f"#!/bin/sh\nexec {str(launcher)!r} \"$@\"\n", encoding="utf-8")
+                shim_codex.chmod(0o755)
+
+                for tool_dir in (py_tools, sh_tools):
+                    launch_run = subprocess.run(
+                        [str(launcher), "exec"],
+                        cwd=evil_cwd,
+                        env={"HOME": str(fake_home), "PATH": str(tool_dir)},
+                        input="STDIN_OK",
+                        capture_output=True,
+                        text=True,
+                        timeout=5,
+                        check=False,
+                    )
+                    self.assertEqual(launch_run.returncode, 0, msg=launch_run.stderr)
+                    self.assertEqual(launch_run.stdout, "STDIN_OK")
+                    self.assertFalse(marker.exists())
+
+            # Timeouts during distro enumeration OR inner probe (exit 75) must NOT poison _WSL_PROBE_CACHE
+            _WSL_PROBE_CACHE.clear()
+            with patch.dict(os.environ, {"MVAI_WSL_DISTRO": "", "MVAI_DISABLE_WSL_CODEX": ""}, clear=False), patch(
+                "mvai.config.shutil.which", return_value="C:\\Windows\\System32\\wsl.exe"
+            ), patch(
+                "mvai.config.subprocess.run", side_effect=subprocess.TimeoutExpired(cmd=["wsl.exe"], timeout=5)
+            ):
+                self.assertIsNone(_probe_wsl_codex())
+                self.assertEqual(len(_WSL_PROBE_CACHE), 0)
+
+            with patch.dict(os.environ, {"MVAI_WSL_DISTRO": "Ubuntu-Test", "MVAI_DISABLE_WSL_CODEX": ""}, clear=False), patch(
+                "mvai.config.subprocess.run",
+                return_value=subprocess.CompletedProcess(["wsl.exe"], 75, stdout="", stderr=""),
+            ):
+                self.assertIsNone(_probe_wsl_codex("Ubuntu-Test"))
+                self.assertEqual(len(_WSL_PROBE_CACHE), 0)
 
 
 if __name__ == "__main__":

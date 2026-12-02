@@ -17,12 +17,15 @@ from mvai.config import (
     get_quota_url,
     load_quota_token,
     load_urzon_api_key,
+    resolve_aoci_bin,
+    resolve_codegraph_bin,
     resolve_codex_bin,
 )
 from mvai.gpt_engine import run_gpt_critique, run_gpt_review
 from mvai.hook_gate import evaluate_pre_tool_use
 from mvai.quota import evaluate_claude_gate, evaluate_gpt_gate, fetch_quota_summary
 from mvai.receipts import ReceiptStore
+from mvai.repo_context import inspect_repo_indexes
 
 EXIT_QUOTA_CONFIRM = 20
 EXIT_ESCALATE_HUMAN = 3
@@ -61,6 +64,8 @@ def cmd_doctor(_args: argparse.Namespace) -> int:
         "quota_error": quota_err or None,
         "codex_linux_bin": codex_bin,
         "codex_default_model": get_codex_model() or None,
+        "aoci_bin": resolve_aoci_bin(),
+        "codegraph_bin": resolve_codegraph_bin(),
         "urzon_api_key_present": has_urzon,
         "antigravity_ls_connected": has_ls,
         "claude_default_model": get_claude_model(),
@@ -123,6 +128,7 @@ def cmd_status(args: argparse.Namespace) -> int:
             "session_armed": store.is_conversation_armed(cid),
             "repo": str(repo_dir),
             "repo_enforce_file": (repo_dir / ".mvai-enforce").exists(),
+            "repo_indexes": inspect_repo_indexes(repo_dir),
             "last_receipt": store.load(repo_dir) or None,
         }
     )

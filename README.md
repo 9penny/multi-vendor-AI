@@ -26,6 +26,7 @@
 
 - **Claude Opus 5.5 水位守卫**：调用前实时查询 `https://api.ur-zon.com/cpa-quota/api/summary`，`5h > 10%` 且 `周限额 > 10%` 静默放行；任一触线返回退出码 `20` 停机征询用户。采用 **`DESIGN.md` 视觉锚点 + 标杆组件** 模式将 Claude 额度杠杆放大 5~10 倍。
 - **GPT / Codex 双通道互备与动态升档**：本地 Linux 原生 `codex exec -s read-only --ephemeral --output-schema` 与 `api.ur-zon.com` 自动互备（双双 `<= 10%` 才打断通知）；按 Diff 规模自动挂 `medium / high / xhigh` 推理档位，不改动全局 `~/.codex/config.toml`。
+- **目标仓索引自动感知（AOCI + CodeGraph 零侵入增强）**：若目标仓库存在 `aoci.txt` / `aoci.code.txt`（及 `aoci.database.txt`）或 `.codegraph/`，`mvai critique`、`mvai review` 与 `mvai claude-ui` 会自动提取受管 FRAS 契约、1 跳 `R` 强关联对象、`S` 隐性红线以及符号调用方/受影响单测注入提示词（补齐纯 API 通道视野并节省 Codex/Claude 盲搜额度）；未建索引的仓库保持零额外开销（也可设 `MVAI_DISABLE_REPO_CONTEXT=1` 显式关闭）。
 - **2 轮拉锯熔断（`ESCALATE_TO_HUMAN`）**：仅 `P0 / P1` 真缺陷阻塞合并（忽略主观 `P2`）；连续 2 轮仍有分歧立即停手交人类裁决，拒绝死循环或自动带病放行。
 
 ## 3. CLI 速查

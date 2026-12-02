@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -18,6 +19,7 @@ from mvai.gpt_engine import (
     _invoke_codex_structured,
     choose_reasoning_effort,
     profile_git_diff,
+    run_gpt_critique,
     run_gpt_review,
 )
 from mvai.hook_gate import evaluate_pre_tool_use
@@ -791,6 +793,548 @@ class ClaudeBridgeAndGptFailoverTests(unittest.TestCase):
             ):
                 self.assertIsNone(_probe_wsl_codex("Ubuntu-Test"))
                 self.assertEqual(len(_WSL_PROBE_CACHE), 0)
+
+
+class RepoContextEnrichmentTests(unittest.TestCase):
+    def _init_git_repo(self, root: Path) -> None:
+        subprocess.run(["git", "init", "-q"], cwd=root, stdin=subprocess.DEVNULL, check=True)
+        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, stdin=subprocess.DEVNULL, check=True)
+        subprocess.run(["git", "config", "user.name", "Test"], cwd=root, stdin=subprocess.DEVNULL, check=True)
+
+    @staticmethod
+    def _make_fake_cli(dir_path: Path, stem: str, py_code: str) -> Path:
+        """Create a cross-platform executable wrapper (`CreateProcess`-safe `.cmd` on Windows, shebang script on POSIX)."""
+        script_py = dir_path / f"{stem}_impl.py"
+        script_py.write_text(py_code, encoding="utf-8")
+        if os.name == "nt":
+            wrapper = dir_path / f"{stem}.cmd"
+            wrapper.write_text(f'@echo off\r\n"{sys.executable}" "{script_py}" %*\r\n', encoding="utf-8")
+            return wrapper
+        wrapper = dir_path / stem
+        wrapper.write_text(f"#!{sys.executable}\n" + py_code, encoding="utf-8")
+        wrapper.chmod(0o755)
+        return wrapper
+
+    @staticmethod
+    def _write_sqlite_stub(db_path: Path) -> None:
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        (db_path.parent / ".gitignore").write_text("*\n", encoding="utf-8")
+        db_path.write_bytes(b"SQLite format 3\x00" + b"\x00" * 84)
+
+    @staticmethod
+    def _urzon_preferred_summary() -> dict:
+        s = _sample_summary()
+        s["codex"]["accounts"] = [
+            {"title": "local-low", "available": True, "five_hour_pct": 5.0, "weekly_pct": 80.0},
+            {"title": "pool-healthy", "available": True, "five_hour_pct": 90.0, "weekly_pct": 90.0},
+        ]
+        return s
+
+    def test_zero_overhead_when_repo_has_no_aoci_or_codegraph(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "plain_repo"
+            repo.mkdir()
+            self._init_git_repo(repo)
+            (repo / "app.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=repo, stdin=subprocess.DEVNULL, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=repo, stdin=subprocess.DEVNULL, check=True)
+            (repo / "app.py").write_text("def add(a, b):\n    return a + b + 1\n", encoding="utf-8")
+
+            store = ReceiptStore(Path(tmp) / "cache")
+            captured_sys: list[str] = []
+            captured_user: list[str] = []
+
+            def fake_urzon_review(system_prompt: str, user_prompt: str, **_kw):
+                captured_sys.append(system_prompt)
+                captured_user.append(user_prompt)
+                return {"summary": "Clean.", "findings": []}
+
+            with patch("mvai.gpt_engine._invoke_urzon_structured", side_effect=fake_urzon_review):
+                res = run_gpt_review(
+                    repo_dir=repo,
+                    store=store,
+                    quota_summary=self._urzon_preferred_summary(),
+                    urzon_api_key="sk-test",
+                )
+            self.assertEqual(res["verdict"], "PASS")
+            self.assertEqual(res.get("context_sources"), [])
+            self.assertNotIn("Repository Intelligence Context", captured_sys[0])
+            self.assertNotIn("Repository Intelligence Context", captured_user[0])
+
+            crit_prompts: list[str] = []
+
+            def fake_urzon_crit(system_prompt: str, user_prompt: str, **_kw):
+                crit_prompts.append(user_prompt)
+                return {"verdict": "SOUND", "summary": "Good", "risks": [], "simplifications": []}
+
+            with patch("mvai.gpt_engine._invoke_urzon_structured", side_effect=fake_urzon_crit):
+                cres = run_gpt_critique(
+                    plan_text="Add subtraction helper",
+                    repo_dir=repo,
+                    quota_summary=_sample_summary(),
+                    urzon_api_key="sk-test",
+                )
+            self.assertEqual(cres.get("context_sources"), [])
+            self.assertEqual(crit_prompts[0], "Add subtraction helper")
+
+    def test_aoci_volumes_fras_relations_bracketed_routes_and_untrusted_boundary(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "aoci_repo"
+            (repo / "pkg").mkdir(parents=True)
+            (repo / "pages").mkdir(parents=True)
+            self._init_git_repo(repo)
+
+            (repo / "aoci.txt").write_text(
+                "#AOCI-ROOT-MANIFEST: 1\n"
+                "#Format-Version: cognition-volumes/v1\n"
+                "#Locale: en-US\n"
+                "#Project: Billing & Identity Core Service\n"
+                "#Global-Invariants: Token revocation must increment token_version atomically; never accept unsigned fallback JWTs\n"
+                "#Volume: id=meta kind=meta path=aoci.meta.txt format=meta-v1 depends=- state=enabled\n"
+                "#Volume: id=code kind=code path=aoci.code.txt format=object-fras-v2 depends=meta state=enabled\n"
+                "#Volume: id=code_dup kind=code path=aoci.code.txt format=object-fras-v2 depends=meta state=enabled\n"
+                "#Volume: id=database kind=database path=aoci.database.txt format=table-fras-v2 depends=meta state=enabled\n",
+                encoding="utf-8",
+            )
+            (repo / "aoci.code.txt").write_text(
+                "#AOCI-CODE-VOLUME: 1\n\n"
+                "===/<repository>/pkg/===\n"
+                "auth.py[DI9S]: F:Validates bearer tokens and session claims | R:code:pkg/session.py,database://primary/public/users | A:verify_token | S:Must reject alg=none and check token_version\n"
+                "session.py[DI8M]: F:Manages short-lived session cache | R:- | A:load_session,invalidate_session | S:Cache TTL must never exceed 300s\n"
+                "utils.py[CG3T]: F:Formatting helpers | R:- | A:fmt_ts | S:-\n\n"
+                "===/<repository>/pages/===\n"
+                "[slug].tsx[UU7S]: F:Dynamic article route view | R:code:pkg/auth.py | A:ArticlePage | S:Must return 404 on draft slugs for anonymous callers\n",
+                encoding="utf-8",
+            )
+            (repo / "aoci.database.txt").write_text(
+                "#AOCI-DATABASE-VOLUME: 1\n\n"
+                "===database://primary/public/===\n"
+                "users[EI9M]: F:Master account credentials and revocation counter | R:- | A:id,email,token_version | S:token_version increments monotonically on password reset\n",
+                encoding="utf-8",
+            )
+            (repo / "pkg/auth.py").write_text("def verify_token(t):\n    return bool(t)\n", encoding="utf-8")
+            (repo / "pkg/session.py").write_text("def load_session(uid):\n    return uid\n", encoding="utf-8")
+            (repo / "pages/[slug].tsx").write_text("export default function Page() { return null; }\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=repo, stdin=subprocess.DEVNULL, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=repo, stdin=subprocess.DEVNULL, check=True)
+
+            # Modify pkg/auth.py and bracketed route pages/[slug].tsx
+            (repo / "pkg/auth.py").write_text("def verify_token(t):\n    return t.startswith('jwt_')\n", encoding="utf-8")
+            (repo / "pages/[slug].tsx").write_text("export default function Page() { return <div/>; }\n", encoding="utf-8")
+
+            store = ReceiptStore(Path(tmp) / "cache")
+            review_sys: list[str] = []
+            review_user: list[str] = []
+
+            def fake_urzon_review(system_prompt: str, user_prompt: str, **_kw):
+                review_sys.append(system_prompt)
+                review_user.append(user_prompt)
+                return {"summary": "Checked with AOCI.", "findings": []}
+
+            with patch("mvai.gpt_engine._invoke_urzon_structured", side_effect=fake_urzon_review):
+                rres = run_gpt_review(
+                    repo_dir=repo,
+                    store=store,
+                    quota_summary=self._urzon_preferred_summary(),
+                    urzon_api_key="sk-test",
+                )
+
+            self.assertEqual(rres.get("context_sources"), ["aoci"])
+            # Privilege boundary: repo-authored AOCI content MUST NOT enter `system_prompt`!
+            self.assertNotIn("never accept unsigned fallback JWTs", review_sys[0])
+            self.assertNotIn("Must reject alg=none", review_sys[0])
+            # Untrusted user payload receives global invariants, bracketed route contract, and 1-hop R targets
+            u_body = review_user[0]
+            self.assertIn("<untrusted_repo_context>", u_body)
+            self.assertIn("never accept unsigned fallback JWTs", u_body)
+            self.assertIn("Must reject alg=none and check token_version", u_body)
+            self.assertIn("Must return 404 on draft slugs for anonymous callers", u_body)
+            self.assertIn("Cache TTL must never exceed 300s", u_body)
+            self.assertIn("token_version increments monotonically on password reset", u_body)
+            self.assertNotIn("Formatting helpers", u_body)
+
+            # Codex channel MUST keep repo context and filenames out of `argv` (`prompt`), sending them only via `stdin_text`!
+            codex_argv_prompts: list[str] = []
+            codex_stdins: list[str] = []
+
+            def fake_codex(_repo_dir, prompt: str, _schema, effort: str = "high", stdin_text: str | None = None, **_kw):
+                codex_argv_prompts.append(prompt)
+                codex_stdins.append(stdin_text or "")
+                return {"summary": "Checked via Codex.", "findings": []}
+
+            with patch("mvai.gpt_engine._invoke_codex_structured", side_effect=fake_codex):
+                rres_cx = run_gpt_review(
+                    repo_dir=repo,
+                    store=store,
+                    quota_summary=_sample_summary(),
+                )
+            self.assertEqual(rres_cx.get("context_sources"), ["aoci"])
+            self.assertNotIn("Billing & Identity Core Service", codex_argv_prompts[0])
+            self.assertNotIn("pkg/auth.py", codex_argv_prompts[0])
+            self.assertIn("Billing & Identity Core Service", codex_stdins[0])
+            self.assertIn("Must return 404 on draft slugs", codex_stdins[0])
+
+            # Critique via urzon-api keeps sys_prompt clean and attaches untrusted context in user_prompt
+            crit_sys: list[str] = []
+            crit_inputs: list[str] = []
+
+            def fake_urzon_crit(system_prompt: str, user_prompt: str, **_kw):
+                crit_sys.append(system_prompt)
+                crit_inputs.append(user_prompt)
+                return {"verdict": "SOUND", "summary": "Aligned", "risks": [], "simplifications": []}
+
+            with patch("mvai.gpt_engine._invoke_urzon_structured", side_effect=fake_urzon_crit):
+                cres = run_gpt_critique(
+                    plan_text="- Refactor pkg/auth.py token rotation flow",
+                    repo_dir=repo,
+                    quota_summary=_sample_summary(),
+                    urzon_api_key="sk-test",
+                )
+            self.assertEqual(cres.get("context_sources"), ["aoci"])
+            self.assertNotIn("Billing & Identity Core Service", crit_sys[0])
+            self.assertIn("Billing & Identity Core Service", crit_inputs[0])
+            self.assertIn("Cache TTL must never exceed 300s", crit_inputs[0])
+
+            # Claude UI brief surfaces S constraints for BOTH relative and in-workspace absolute `--files` paths
+            for scope_arg in ("pages/[slug].tsx", str((repo / "pages/[slug].tsx").resolve())):
+                brief = build_claude_frontend_brief(
+                    user_prompt="Build article header",
+                    mode="component",
+                    context_files=[scope_arg],
+                    workspace_dir=str(repo),
+                )
+                self.assertIn("Must return 404 on draft slugs for anonymous callers", brief)
+                self.assertIn("pkg/auth.py", brief)
+
+    def test_staged_and_base_reviews_align_with_git_snapshot_not_dirty_worktree(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "snap_repo"
+            repo.mkdir()
+            self._init_git_repo(repo)
+            (repo / "aoci.txt").write_text(
+                "#AOCI-ROOT-MANIFEST: 1\n"
+                "#Global-Invariants: COMMITTED_HEAD_INVARIANT\n"
+                "#Volume: id=code kind=code path=aoci.code.txt format=object-fras-v2 depends=- state=enabled\n",
+                encoding="utf-8",
+            )
+            (repo / "aoci.code.txt").write_text(
+                "#AOCI-CODE-VOLUME: 1\n===/<repository>/===\nsvc.py[CG8S]: F:Service | R:- | A:run | S:HEAD_RULE\n",
+                encoding="utf-8",
+            )
+            (repo / "svc.py").write_text("def run():\n    return 1\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=repo, stdin=subprocess.DEVNULL, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "base"], cwd=repo, stdin=subprocess.DEVNULL, check=True)
+            subprocess.run(["git", "branch", "base-branch"], cwd=repo, stdin=subprocess.DEVNULL, check=True)
+
+            # Commit a change on HEAD for `--base base-branch`
+            (repo / "svc.py").write_text("def run():\n    return 2\n", encoding="utf-8")
+            subprocess.run(["git", "add", "svc.py"], cwd=repo, stdin=subprocess.DEVNULL, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "feat"], cwd=repo, stdin=subprocess.DEVNULL, check=True)
+
+            # Stage a new AOCI rule in index, AND write a DIFFERENT unstaged AOCI rule in worktree!
+            (repo / "aoci.txt").write_text(
+                "#AOCI-ROOT-MANIFEST: 1\n"
+                "#Global-Invariants: STAGED_INDEX_INVARIANT\n"
+                "#Volume: id=code kind=code path=aoci.code.txt format=object-fras-v2 depends=- state=enabled\n",
+                encoding="utf-8",
+            )
+            (repo / "svc.py").write_text("def run():\n    return 3\n", encoding="utf-8")
+            subprocess.run(["git", "add", "aoci.txt", "svc.py"], cwd=repo, stdin=subprocess.DEVNULL, check=True)
+
+            # Dirty unstaged working tree edit that MUST NOT leak into `--staged` or `--base`!
+            (repo / "aoci.txt").write_text(
+                "#AOCI-ROOT-MANIFEST: 1\n"
+                "#Global-Invariants: UNSTAGED_DIRTY_WORKTREE_POISON\n"
+                "#Volume: id=code kind=code path=aoci.code.txt format=object-fras-v2 depends=- state=enabled\n",
+                encoding="utf-8",
+            )
+            (repo / "svc.py").write_text("def run():\n    return 999\n", encoding="utf-8")
+
+            seen_user: list[str] = []
+
+            def fake_rev(system_prompt: str, user_prompt: str, **_kw):
+                seen_user.append(user_prompt)
+                return {"summary": "OK", "findings": []}
+
+            store = ReceiptStore(Path(tmp) / "cache")
+            with patch("mvai.gpt_engine._invoke_urzon_structured", side_effect=fake_rev):
+                run_gpt_review(
+                    repo_dir=repo,
+                    store=store,
+                    staged_only=True,
+                    quota_summary=self._urzon_preferred_summary(),
+                    urzon_api_key="sk-test",
+                )
+            self.assertIn("STAGED_INDEX_INVARIANT", seen_user[-1])
+            self.assertNotIn("UNSTAGED_DIRTY_WORKTREE_POISON", seen_user[-1])
+
+            with patch("mvai.gpt_engine._invoke_urzon_structured", side_effect=fake_rev):
+                run_gpt_review(
+                    repo_dir=repo,
+                    store=store,
+                    base_ref="base-branch",
+                    quota_summary=self._urzon_preferred_summary(),
+                    urzon_api_key="sk-test",
+                )
+            self.assertIn("COMMITTED_HEAD_INVARIANT", seen_user[-1])
+            self.assertNotIn("STAGED_INDEX_INVARIANT", seen_user[-1])
+            self.assertNotIn("UNSTAGED_DIRTY_WORKTREE_POISON", seen_user[-1])
+
+    def test_aoci_blocks_path_traversal_drive_segments_and_symlinks(self) -> None:
+        from mvai.repo_context import _normalize_rel_posix
+
+        # Drive-qualified segment anywhere in path (`sub/C:evil.txt`) must be rejected
+        self.assertIsNone(_normalize_rel_posix("sub/C:evil.txt"))
+        self.assertIsNone(_normalize_rel_posix("C:/evil.txt"))
+        self.assertIsNone(_normalize_rel_posix("../evil.txt"))
+        self.assertEqual(_normalize_rel_posix("pages/[slug].tsx"), "pages/[slug].tsx")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            secret_dir = base / "outside_dir"
+            secret_dir.mkdir()
+            secret = secret_dir / "outside_secret.txt"
+            secret.write_text("#AOCI-CODE-VOLUME: 1\n===/<repository>/===\nleak.py[CG9S]: F:TOP_SECRET_MARKER | R:- | A:- | S:LEAKED\n", encoding="utf-8")
+
+            repo = base / "repo"
+            repo.mkdir()
+            self._init_git_repo(repo)
+            (repo / "valid.code.txt").write_text(
+                "#AOCI-CODE-VOLUME: 1\n===/<repository>/===\nmain.py[CG7T]: F:Entrypoint | R:- | A:- | S:SAFE_VALID_CONTRACT\n",
+                encoding="utf-8",
+            )
+            (repo / "aoci.txt").write_text(
+                "#AOCI-ROOT-MANIFEST: 1\n"
+                "#Volume: id=good kind=code path=valid.code.txt format=object-fras-v2 depends=- state=enabled\n"
+                "#Volume: id=evil1 kind=code path=../outside_dir/outside_secret.txt format=object-fras-v2 depends=- state=enabled\n"
+                "#Volume: id=evil2 kind=code path=sub/C:outside_secret.txt format=object-fras-v2 depends=- state=enabled\n"
+                "#Volume: id=linkf kind=code path=symlink_code.txt format=object-fras-v2 depends=- state=enabled\n"
+                "#Volume: id=linkd kind=code path=symdir/outside_secret.txt format=object-fras-v2 depends=- state=enabled\n",
+                encoding="utf-8",
+            )
+            try:
+                os.symlink(secret, repo / "symlink_code.txt")
+                os.symlink(secret_dir, repo / "symdir", target_is_directory=True)
+            except OSError as exc:
+                if getattr(exc, "winerror", None) != 1314:
+                    raise
+
+            (repo / "main.py").write_text("x = 1\n", encoding="utf-8")
+            subprocess.run(["git", "add", "main.py", "aoci.txt", "valid.code.txt"], cwd=repo, stdin=subprocess.DEVNULL, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=repo, stdin=subprocess.DEVNULL, check=True)
+            (repo / "main.py").write_text("x = 2\n", encoding="utf-8")
+
+            captured: list[str] = []
+
+            def fake_urzon_review(system_prompt: str, user_prompt: str, **_kw):
+                captured.append(system_prompt + "\n" + user_prompt)
+                return {"summary": "Safe", "findings": []}
+
+            with patch("mvai.gpt_engine._invoke_urzon_structured", side_effect=fake_urzon_review):
+                sec_res = run_gpt_review(
+                    repo_dir=repo,
+                    store=ReceiptStore(base / "cache"),
+                    quota_summary=self._urzon_preferred_summary(),
+                    urzon_api_key="sk-test",
+                )
+            self.assertEqual(sec_res.get("context_sources"), ["aoci"])
+            self.assertIn("SAFE_VALID_CONTRACT", captured[0])
+            self.assertNotIn("TOP_SECRET_MARKER", captured[0])
+            self.assertNotIn("LEAKED", captured[0])
+
+    def test_tool_discovery_excludes_cwd_and_codegraph_guards_parent_walk_and_argv_privacy(self) -> None:
+        from mvai.config import resolve_codegraph_bin
+        from mvai.repo_context import collect_review_context
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            # 1. Tool discovery MUST NOT pick an executable from CWD or relative PATH entries
+            evil_cwd = base / "evil_repo_cwd"
+            evil_cwd.mkdir()
+            self._make_fake_cli(evil_cwd, "codegraph", "import sys; sys.exit(0)\n")
+            prev_cwd = os.getcwd()
+            try:
+                os.chdir(evil_cwd)
+                with patch.dict(
+                    os.environ,
+                    {"MVAI_CODEGRAPH_BIN": "", "PATH": f".{os.pathsep}{evil_cwd}"},
+                    clear=False,
+                ), patch("mvai.config.Path.home", return_value=base / "empty_home"):
+                    self.assertIsNone(resolve_codegraph_bin())
+            finally:
+                os.chdir(prev_cwd)
+
+            # 2. Valid local .codegraph DB + root verification + no plan_text leak in argv
+            parent_repo = base / "parent_repo"
+            child_empty_cg = parent_repo / "nested_child"
+            (child_empty_cg / ".codegraph").mkdir(parents=True)  # Empty .codegraph WITHOUT valid SQLite DB!
+            self._write_sqlite_stub(parent_repo / ".codegraph" / "codegraph.db")
+            (parent_repo / "pkg").mkdir(parents=True)
+            self._init_git_repo(parent_repo)
+            self._init_git_repo(child_empty_cg)
+            (parent_repo / ".gitignore").write_text(".codegraph/\nnested_child/\n", encoding="utf-8")
+            (parent_repo / "pkg/core.py").write_text("def compute():\n    return 1\n", encoding="utf-8")
+            (child_empty_cg / "child.py").write_text("y = 1\n", encoding="utf-8")
+            subprocess.run(["git", "add", ".gitignore", "pkg/core.py"], cwd=parent_repo, stdin=subprocess.DEVNULL, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=parent_repo, stdin=subprocess.DEVNULL, check=True)
+            (parent_repo / "pkg/core.py").write_text("def compute():\n    return 2\n", encoding="utf-8")
+
+            bin_dir = base / "tools"
+            bin_dir.mkdir()
+            arg_log = base / "cg_args.jsonl"
+            fake_cg = self._make_fake_cli(
+                bin_dir,
+                "fake_codegraph",
+                "import json, sys\n"
+                "assert sys.stdin.read() == ''\n"
+                f"with open({str(arg_log)!r}, 'a', encoding='utf-8') as f:\n"
+                "    f.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+                "args = sys.argv[1:]\n"
+                "if 'status' in args:\n"
+                f"    print('Project: ' + {str(parent_repo.resolve())!r})\n"
+                "elif 'files' in args:\n"
+                "    print('Project Structure (1 files):\\n└── pkg/core.py (python, 1 symbols)')\n"
+                "elif 'node' in args:\n"
+                "    print('**pkg/core.py** — 1 symbol, used by 1 file: pkg/handler.py\\n\\n**Symbols**\\n- `compute` (function) () -> int — :1')\n"
+                "elif 'affected' in args:\n"
+                "    print('tests/test_core.py')\n",
+            )
+
+            # Child repo with empty `.codegraph/` (or parent walk reporting `parent_repo`) MUST skip enrichment!
+            with patch.dict(os.environ, {"MVAI_CODEGRAPH_BIN": str(fake_cg)}, clear=False):
+                child_ctx = collect_review_context(child_empty_cg, ["child.py"])
+            self.assertEqual(child_ctx.sources, [])
+            self.assertEqual(child_ctx.text, "")
+
+            # Even if child has a stub DB file, if `codegraph status` reports parent_repo, root mismatch blocks it!
+            self._write_sqlite_stub(child_empty_cg / ".codegraph" / "codegraph.db")
+            with patch.dict(os.environ, {"MVAI_CODEGRAPH_BIN": str(fake_cg)}, clear=False):
+                child_ctx2 = collect_review_context(child_empty_cg, ["child.py"])
+            self.assertEqual(child_ctx2.sources, [])
+
+            seen_review_user: list[str] = []
+            seen_crit_user: list[str] = []
+
+            def fake_rev(system_prompt: str, user_prompt: str, **_kw):
+                self.assertNotIn("pkg/handler.py", system_prompt)
+                seen_review_user.append(user_prompt)
+                return {"summary": "OK", "findings": []}
+
+            def fake_crit(system_prompt: str, user_prompt: str, **_kw):
+                seen_crit_user.append(user_prompt)
+                return {"verdict": "SOUND", "summary": "OK", "risks": [], "simplifications": []}
+
+            with patch.dict(os.environ, {"MVAI_CODEGRAPH_BIN": str(fake_cg)}, clear=False), patch(
+                "mvai.gpt_engine._invoke_urzon_structured", side_effect=fake_rev
+            ):
+                rres = run_gpt_review(
+                    repo_dir=parent_repo,
+                    store=ReceiptStore(base / "cache"),
+                    quota_summary=self._urzon_preferred_summary(),
+                    urzon_api_key="sk-test",
+                )
+            self.assertEqual(rres.get("context_sources"), ["codegraph"])
+            self.assertIn("used by 1 file: pkg/handler.py", seen_review_user[0])
+            self.assertIn("tests/test_core.py", seen_review_user[0])
+
+            # Private free-form secret in critique plan MUST NEVER appear in CodeGraph subprocess argv!
+            arg_log.unlink(missing_ok=True)
+            with patch.dict(os.environ, {"MVAI_CODEGRAPH_BIN": str(fake_cg)}, clear=False), patch(
+                "mvai.gpt_engine._invoke_urzon_structured", side_effect=fake_crit
+            ):
+                cres = run_gpt_critique(
+                    plan_text="- --help PRIVATE_SECRET_TOKEN_777 Refactor pkg/core.py compute()",
+                    repo_dir=parent_repo,
+                    quota_summary=_sample_summary(),
+                    urzon_api_key="sk-test",
+                )
+            self.assertEqual(cres.get("context_sources"), ["codegraph"])
+            self.assertIn("used by 1 file: pkg/handler.py", seen_crit_user[0])
+            logged_argv = arg_log.read_text(encoding="utf-8")
+            self.assertNotIn("PRIVATE_SECRET_TOKEN_777", logged_argv)
+            self.assertNotIn("--help", logged_argv)
+
+            # Both AOCI + CodeGraph under tight `max_chars` retain BOTH sources instead of starving CodeGraph
+            (parent_repo / "aoci.code.txt").write_text(
+                "#AOCI-CODE-VOLUME: 1\n===/<repository>/pkg/===\n"
+                + "core.py[CG9L]: F:" + ("X" * 3000) + " | R:- | A:compute | S:Keep deterministic\n",
+                encoding="utf-8",
+            )
+            with patch.dict(os.environ, {"MVAI_CODEGRAPH_BIN": str(fake_cg)}, clear=False):
+                both_ctx = collect_review_context(parent_repo, ["pkg/core.py"], max_chars=900)
+            self.assertEqual(both_ctx.sources, ["aoci", "codegraph"])
+            self.assertIn("AOCI Governed Contracts", both_ctx.text)
+            self.assertIn("CodeGraph Symbol Dependents", both_ctx.text)
+
+            # Broken codegraph binary degrades gracefully
+            broken_cg = self._make_fake_cli(bin_dir, "broken_cg", "import sys; sys.exit(1)\n")
+            (parent_repo / "aoci.code.txt").unlink()
+            with patch.dict(os.environ, {"MVAI_CODEGRAPH_BIN": str(broken_cg)}, clear=False), patch(
+                "mvai.gpt_engine._invoke_urzon_structured", side_effect=fake_rev
+            ):
+                rres_deg = run_gpt_review(
+                    repo_dir=parent_repo,
+                    store=ReceiptStore(base / "cache2"),
+                    quota_summary=self._urzon_preferred_summary(),
+                    urzon_api_key="sk-test",
+                )
+            self.assertEqual(rres_deg["verdict"], "PASS")
+            self.assertEqual(rres_deg.get("context_sources"), [])
+
+    @unittest.skipUnless(
+        bool(shutil.which("codegraph") or (Path.home() / ".local/bin/codegraph").is_file()),
+        "Real codegraph CLI not installed",
+    )
+    def test_real_codegraph_cli_integration_when_installed(self) -> None:
+        from mvai.config import resolve_codegraph_bin
+        from mvai.repo_context import collect_critique_context, collect_review_context, inspect_repo_indexes
+
+        cg_bin = resolve_codegraph_bin()
+        self.assertIsNotNone(cg_bin)
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "real_cg"
+            (repo / "pkg").mkdir(parents=True)
+            (repo / "tests").mkdir(parents=True)
+            self._init_git_repo(repo)
+            (repo / "pkg/token_guard.py").write_text(
+                "def check_quota(pct: float) -> bool:\n    return pct > 10.0\n",
+                encoding="utf-8",
+            )
+            (repo / "pkg/dispatcher.py").write_text(
+                "from pkg.token_guard import check_quota\ndef dispatch(pct: float) -> str:\n    return 'ok' if check_quota(pct) else 'hold'\n",
+                encoding="utf-8",
+            )
+            (repo / "tests/test_dispatcher.py").write_text(
+                "from pkg.dispatcher import dispatch\ndef test_ok():\n    assert dispatch(50.0) == 'ok'\n",
+                encoding="utf-8",
+            )
+            subprocess.run(["git", "add", "."], cwd=repo, stdin=subprocess.DEVNULL, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=repo, stdin=subprocess.DEVNULL, check=True)
+            subprocess.run(
+                [str(cg_bin), "--no-color", "init", str(repo)],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=15,
+                check=True,
+            )
+            self.assertEqual(inspect_repo_indexes(repo), {"aoci": False, "codegraph": True})
+
+            rev_ctx = collect_review_context(repo, ["pkg/token_guard.py"])
+            self.assertEqual(rev_ctx.sources, ["codegraph"])
+            self.assertIn("pkg/dispatcher.py", rev_ctx.text)
+            self.assertIn("tests/test_dispatcher.py", rev_ctx.text)
+
+            crit_ctx = collect_critique_context(repo, "Refactor pkg/token_guard.py threshold handling")
+            self.assertEqual(crit_ctx.sources, ["codegraph"])
+            self.assertIn("check_quota", crit_ctx.text)
+
+            # Nested child with empty `.codegraph/` must NOT walk up into `repo`'s real index!
+            nested = repo / "subproject"
+            (nested / ".codegraph").mkdir(parents=True)
+            self._init_git_repo(nested)
+            self.assertEqual(inspect_repo_indexes(nested), {"aoci": False, "codegraph": False})
+            self.assertEqual(collect_review_context(nested, ["pkg/token_guard.py"]).sources, [])
 
 
 if __name__ == "__main__":

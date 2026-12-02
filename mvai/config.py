@@ -504,3 +504,90 @@ def resolve_codex_bin() -> str | None:
     if Path(wrapper).is_file() and os.access(wrapper, os.X_OK):
         return wrapper
     return None
+
+
+def _is_executable_file(path: Path) -> bool:
+    try:
+        if not path.is_file():
+            return False
+    except OSError:
+        return False
+    if os.name == "nt":
+        return True
+    return os.access(path, os.X_OK)
+
+
+def _is_within_dir(child_real: str, parent_real: str) -> bool:
+    if not child_real or not parent_real:
+        return False
+    try:
+        return os.path.commonpath([child_real, parent_real]) == parent_real
+    except ValueError:
+        return False
+
+
+def _resolve_local_tool_bin(tool_name: str, env_var: str, exclude_root: Path | None = None) -> str | None:
+    """Locate a local CLI tool (`aoci` or `codegraph`) without ever searching relative, CWD, or target-repo paths."""
+    explicit = os.getenv(env_var, "").strip()
+    if explicit:
+        p = Path(explicit)
+        if p.is_absolute() and _is_executable_file(p):
+            return str(p.resolve())
+        return None
+
+    blocked_roots: list[str] = []
+    for raw_blocked in (Path.cwd(), exclude_root):
+        if raw_blocked is None:
+            continue
+        try:
+            blocked_roots.append(os.path.normcase(os.path.realpath(raw_blocked)))
+        except OSError:
+            continue
+
+    if os.name == "nt":
+        # Automatic PATH discovery on Windows restricts to native `.exe` binaries so `CreateProcess`
+        # never routes repository-derived arguments through `cmd.exe` batch launchers.
+        has_exe_ext = Path(tool_name).suffix.lower() == ".exe"
+        names = [tool_name] if has_exe_ext else [f"{tool_name}.exe"]
+    else:
+        names = [tool_name]
+
+    search_dirs: list[Path] = [Path.home() / ".local" / "bin"]
+    for raw_dir in os.environ.get("PATH", "").split(os.pathsep):
+        cleaned = raw_dir.strip().strip('"')
+        if not cleaned or cleaned in (".", "./", ".\\"):
+            continue
+        dpath = Path(cleaned)
+        if not dpath.is_absolute():
+            continue
+        search_dirs.append(dpath)
+
+    seen_dirs: set[str] = set()
+    for dpath in search_dirs:
+        try:
+            d_real = os.path.normcase(os.path.realpath(dpath))
+        except OSError:
+            continue
+        if not d_real or d_real in seen_dirs or any(_is_within_dir(d_real, br) for br in blocked_roots):
+            continue
+        seen_dirs.add(d_real)
+        for cand_name in names:
+            cand = dpath / cand_name
+            if _is_executable_file(cand):
+                try:
+                    cand_real = os.path.normcase(os.path.realpath(cand))
+                except OSError:
+                    continue
+                if any(_is_within_dir(cand_real, br) for br in blocked_roots):
+                    continue
+                return str(cand.resolve())
+    return None
+
+
+def resolve_codegraph_bin(exclude_root: Path | None = None) -> str | None:
+    return _resolve_local_tool_bin("codegraph", "MVAI_CODEGRAPH_BIN", exclude_root=exclude_root)
+
+
+def resolve_aoci_bin(exclude_root: Path | None = None) -> str | None:
+    return _resolve_local_tool_bin("aoci", "MVAI_AOCI_BIN", exclude_root=exclude_root)
+

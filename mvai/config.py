@@ -591,3 +591,7 @@ def resolve_codegraph_bin(exclude_root: Path | None = None) -> str | None:
 def resolve_aoci_bin(exclude_root: Path | None = None) -> str | None:
     return _resolve_local_tool_bin("aoci", "MVAI_AOCI_BIN", exclude_root=exclude_root)
 
+
+def resolve_agy_bin(exclude_root: Path | None = None) -> str | None:
+    return _resolve_local_tool_bin("agy", "MVAI_AGY_BIN", exclude_root=exclude_root)
+

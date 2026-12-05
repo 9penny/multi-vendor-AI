@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import dataclasses
 import json
 import os
@@ -17,13 +18,14 @@ from mvai.config import (
     get_quota_url,
     load_quota_token,
     load_urzon_api_key,
+    resolve_agy_bin,
     resolve_aoci_bin,
     resolve_codegraph_bin,
     resolve_codex_bin,
 )
 from mvai.gpt_engine import run_gpt_critique, run_gpt_review
 from mvai.hook_gate import evaluate_pre_tool_use
-from mvai.quota import evaluate_claude_gate, evaluate_gpt_gate, fetch_quota_summary
+from mvai.quota import evaluate_claude_gate, evaluate_gpt_gate, fetch_local_antigravity_quota, fetch_quota_summary
 from mvai.receipts import ReceiptStore
 from mvai.repo_context import inspect_repo_indexes
 
@@ -35,33 +37,68 @@ def _print_json(data: dict[str, Any]) -> None:
     print(json.dumps(data, ensure_ascii=False, indent=2))
 
 
+def _fetch_doctor_and_quota_sources(has_q_tok: bool) -> tuple[dict[str, Any] | None, str, dict[str, Any] | None]:
+    """Fetch remote cpa-quota summary and (unless account-pinned) local `agy usage --json` in parallel."""
+    use_local_ag = not bool(os.getenv("MVAI_ANTIGRAVITY_ACCOUNT", "").strip())
+
+    def _safe_cpa() -> tuple[dict[str, Any] | None, str]:
+        if not has_q_tok:
+            return None, ""
+        try:
+            return fetch_quota_summary(), ""
+        except Exception as exc:
+            return None, str(exc)
+
+    def _safe_local_ag() -> dict[str, Any] | None:
+        if not use_local_ag:
+            return None
+        return fetch_local_antigravity_quota()
+
+    if has_q_tok and use_local_ag:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            cpa_fut = pool.submit(_safe_cpa)
+            ag_fut = pool.submit(_safe_local_ag)
+            cpa_sum, cpa_err = cpa_fut.result()
+            local_ag = ag_fut.result()
+        return cpa_sum, cpa_err, local_ag
+
+    cpa_sum, cpa_err = _safe_cpa()
+    local_ag = _safe_local_ag()
+    return cpa_sum, cpa_err, local_ag
+
+
 def cmd_doctor(_args: argparse.Namespace) -> int:
     cfg_dir = get_config_dir()
     codex_bin = resolve_codex_bin()
+    agy_bin = resolve_agy_bin()
     has_q_tok = bool(load_quota_token())
     has_urzon = bool(load_urzon_api_key())
     has_ls = bool(os.getenv("ANTIGRAVITY_LS_ADDRESS") and os.getenv("ANTIGRAVITY_CSRF_TOKEN"))
 
-    quota_ok = False
-    quota_err = ""
+    cpa_sum, quota_err, local_ag = _fetch_doctor_and_quota_sources(has_q_tok)
+    quota_ok = cpa_sum is not None
     claude_gate = None
     gpt_gate = None
-    if has_q_tok:
-        try:
-            s = fetch_quota_summary()
-            quota_ok = True
-            claude_gate = dataclasses.asdict(evaluate_claude_gate(s))
-            gpt_gate = dataclasses.asdict(evaluate_gpt_gate(s, has_urzon_key=has_urzon))
-        except Exception as exc:
-            quota_err = str(exc)
+    ag_source: str | None = None
+    if local_ag is not None:
+        ag_source = "agy-cli"
+        claude_gate = dataclasses.asdict(evaluate_claude_gate({"antigravity": local_ag}))
+    elif cpa_sum is not None:
+        ag_source = "cpa-quota"
+        claude_gate = dataclasses.asdict(evaluate_claude_gate(cpa_sum))
+    if cpa_sum is not None:
+        gpt_gate = dataclasses.asdict(evaluate_gpt_gate(cpa_sum, has_urzon_key=has_urzon))
 
     report = {
-        "ok": bool(codex_bin and quota_ok),
+        "ok": bool(codex_bin and (quota_ok or local_ag is not None)),
         "config_dir": str(cfg_dir),
         "quota_endpoint": get_quota_url(),
         "quota_token_present": has_q_tok,
         "quota_probe_ok": quota_ok,
         "quota_error": quota_err or None,
+        "agy_bin": agy_bin,
+        "local_agy_quota_ok": local_ag is not None,
+        "antigravity_quota_source": ag_source,
         "codex_linux_bin": codex_bin,
         "codex_default_model": get_codex_model() or None,
         "aoci_bin": resolve_aoci_bin(),
@@ -77,15 +114,29 @@ def cmd_doctor(_args: argparse.Namespace) -> int:
 
 
 def cmd_quota(_args: argparse.Namespace) -> int:
-    summary = fetch_quota_summary()
+    has_q_tok = bool(load_quota_token())
     has_urzon = bool(load_urzon_api_key())
-    c_gate = evaluate_claude_gate(summary)
-    g_gate = evaluate_gpt_gate(summary, has_urzon_key=has_urzon)
+    cpa_sum, cpa_err, local_ag = _fetch_doctor_and_quota_sources(has_q_tok)
 
-    ag = summary.get("antigravity") or {}
-    out = {
+    if cpa_sum is None and local_ag is None:
+        if cpa_err:
+            raise RuntimeError(cpa_err)
+        cpa_sum = fetch_quota_summary()
+
+    merged: dict[str, Any] = dict(cpa_sum) if isinstance(cpa_sum, dict) else {}
+    ag_source = "cpa-quota"
+    if local_ag is not None:
+        merged["antigravity"] = local_ag
+        ag_source = "agy-cli"
+
+    c_gate = evaluate_claude_gate(merged)
+    g_gate = evaluate_gpt_gate(merged, has_urzon_key=has_urzon)
+
+    ag = merged.get("antigravity") or {}
+    out: dict[str, Any] = {
         "ok": True,
-        "cached_only": summary.get("cached_only", False),
+        "cached_only": bool(merged.get("cached_only", False)) if ag_source == "cpa-quota" else False,
+        "antigravity_source": ag_source,
         "gemini": {
             "5h_pct": (ag.get("gemini") or {}).get("best_5h_pct"),
             "week_pct": (ag.get("gemini") or {}).get("best_week_pct"),
@@ -93,6 +144,8 @@ def cmd_quota(_args: argparse.Namespace) -> int:
         "claude_opus_gate": dataclasses.asdict(c_gate),
         "gpt_codex_gate": dataclasses.asdict(g_gate),
     }
+    if cpa_err:
+        out["cpa_error"] = cpa_err
     _print_json(out)
     return 0
 
@@ -249,7 +302,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_st.add_argument("--repo", default=".", help="Target repository directory")
     p_st.set_defaults(func=cmd_status)
 
-    p_quota = sub.add_parser("quota", help="Query real-time quota status and 10% gate decisions")
+    p_quota = sub.add_parser("quota", help="Query real-time quota status and 10%% gate decisions")
     p_quota.set_defaults(func=cmd_quota)
 
     p_rev = sub.add_parser("review", help="Run adversarial read-only GPT code review with 2-round circuit breaker")
@@ -260,7 +313,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_rev.add_argument("--escalate", action="store_true", help="Escalate to xhigh reasoning")
     p_rev.add_argument("--reset-rounds", action="store_true", help="Reset prior sticky escalation state after human approval")
     p_rev.add_argument("--focus", default="", help="Extra domain focus instructions for the auditor")
-    p_rev.add_argument("--confirm-low-quota", action="store_true", help="Proceed only after user explicitly approves <=10% quota")
+    p_rev.add_argument("--confirm-low-quota", action="store_true", help="Proceed only after user explicitly approves <=10%% quota")
     p_rev.set_defaults(func=cmd_review)
 
     p_crit = sub.add_parser("critique", help="Run GPT architecture / plan critique prior to coding")
@@ -271,7 +324,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_crit.add_argument("--confirm-low-quota", action="store_true")
     p_crit.set_defaults(func=cmd_critique)
 
-    p_cl = sub.add_parser("claude-ui", help="Dispatch distilled frontend/aesthetic task to Claude Opus 5.5 (10% quota gated)")
+    p_cl = sub.add_parser("claude-ui", help="Dispatch distilled frontend/aesthetic task to Claude Opus 5.5 (10%% quota gated)")
     p_cl.add_argument(
         "--mode",
         choices=["anchor", "component", "polish", "review"],
@@ -285,7 +338,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_cl.add_argument("--model", default=None, help="Override Antigravity Claude model ID (default: claude-opus-5-5-medium)")
     p_cl.add_argument("--timeout", type=int, default=300, help="Max seconds to wait for completion")
     p_cl.add_argument("--no-wait", action="store_true", help="Return immediately after spawning child conversation")
-    p_cl.add_argument("--confirm-low-quota", action="store_true", help="Proceed only after user explicitly approves <=10% quota")
+    p_cl.add_argument("--confirm-low-quota", action="store_true", help="Proceed only after user explicitly approves <=10%% quota")
     p_cl.set_defaults(func=cmd_claude_ui)
 
     p_hk = sub.add_parser("hook-pre-tool", help="Internal handler for Antigravity PreToolUse hooks.json")

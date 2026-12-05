@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from mvai.config import get_claude_model
-from mvai.quota import evaluate_claude_gate, fetch_quota_summary
+from mvai.quota import evaluate_claude_gate, fetch_local_antigravity_quota, fetch_quota_summary
 from mvai.repo_context import collect_claude_ui_context
 
 
@@ -187,7 +187,19 @@ def dispatch_claude_ui(
 ) -> ClaudeDispatchResult:
     chosen_model = model or get_claude_model()
     try:
-        q_sum = quota_summary if quota_summary is not None else fetch_quota_summary()
+        if quota_summary is not None:
+            q_sum = quota_summary
+        else:
+            local_ag = None if os.getenv("MVAI_ANTIGRAVITY_ACCOUNT", "").strip() else fetch_local_antigravity_quota()
+            if local_ag is not None:
+                q_sum = {
+                    "ok": True,
+                    "cached_only": False,
+                    "antigravity_source": "agy-cli",
+                    "antigravity": local_ag,
+                }
+            else:
+                q_sum = fetch_quota_summary()
         gate = evaluate_claude_gate(q_sum)
     except Exception as exc:
         if not confirm_low_quota:

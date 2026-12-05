@@ -23,7 +23,12 @@ from mvai.gpt_engine import (
     run_gpt_review,
 )
 from mvai.hook_gate import evaluate_pre_tool_use
-from mvai.quota import evaluate_claude_gate, evaluate_gpt_gate
+from mvai.quota import (
+    evaluate_claude_gate,
+    evaluate_gpt_gate,
+    fetch_local_antigravity_quota,
+    parse_agy_usage_payload,
+)
 from mvai.receipts import ReceiptStore
 
 
@@ -97,6 +102,258 @@ class QuotaPolicyTests(unittest.TestCase):
         )
         self.assertFalse(d_both_low.allowed)
         self.assertTrue(d_both_low.requires_user_confirm)
+
+    def test_parse_agy_usage_payload_and_local_claude_gate(self) -> None:
+        raw_payload = {
+            "status": "SUCCESS",
+            "command": {
+                "name": "usage",
+                "data": {
+                    "groups": [
+                        {
+                            "name": "Gemini Models",
+                            "buckets": [
+                                {
+                                    "id": "gemini-weekly",
+                                    "window": "weekly",
+                                    "remaining_fraction": 0.755,
+                                    "reset_time": "2026-12-11T14:46:46Z",
+                                },
+                                {
+                                    "id": "gemini-5h",
+                                    "window": "5h",
+                                    "remaining_fraction": 0.929,
+                                    "reset_time": "2026-12-05T20:13:13Z",
+                                },
+                            ],
+                        },
+                        {
+                            "name": "Claude and GPT models",
+                            "buckets": [
+                                {
+                                    "id": "3p-weekly",
+                                    "window": "weekly",
+                                    "remaining_fraction": 1,
+                                    "reset_time": "2026-12-07T02:45:50Z",
+                                },
+                                {
+                                    "id": "3p-5h",
+                                    "window": "5h",
+                                    "remaining_fraction": 1,
+                                    "reset_time": "1970-01-01T00:00:00Z",
+                                },
+                            ],
+                        },
+                    ]
+                },
+            },
+        }
+        now_ts = 1796480000.0  # 2026-12-05T14:13:20Z
+        parsed = parse_agy_usage_payload(raw_payload, now_ts=now_ts)
+        self.assertIsNotNone(parsed)
+        assert parsed is not None
+        self.assertEqual(parsed["gemini"]["best_5h_pct"], 92.9)
+        self.assertEqual(parsed["gemini"]["best_week_pct"], 75.5)
+        self.assertEqual(parsed["claude_gpt"]["best_5h_pct"], 100.0)
+        self.assertEqual(parsed["claude_gpt"]["best_week_pct"], 100.0)
+        # Unix epoch sentinel must map to None instead of 0
+        self.assertIsNone(parsed["claude_gpt"]["reset_5h_in_min"])
+        self.assertIsNotNone(parsed["claude_gpt"]["reset_week_in_min"])
+        self.assertGreater(parsed["claude_gpt"]["reset_week_in_min"], 0)
+
+        d_ok = evaluate_claude_gate({"antigravity": parsed})
+        self.assertTrue(d_ok.allowed)
+        self.assertFalse(d_ok.requires_user_confirm)
+        self.assertEqual(d_ok.five_hour_pct, 100.0)
+        self.assertEqual(d_ok.weekly_pct, 100.0)
+
+        # Low 5h (8%) from local agy MUST still trigger 10% confirmation hold
+        low_payload = json.loads(json.dumps(raw_payload))
+        low_payload["command"]["data"]["groups"][1]["buckets"][1]["remaining_fraction"] = 0.08
+        parsed_low = parse_agy_usage_payload(low_payload, now_ts=now_ts)
+        assert parsed_low is not None
+        d_low = evaluate_claude_gate({"antigravity": parsed_low})
+        self.assertFalse(d_low.allowed)
+        self.assertTrue(d_low.requires_user_confirm)
+        self.assertEqual(d_low.five_hour_pct, 8.0)
+
+        # Gemini-only tier (no Claude group) MUST still block Claude gate
+        gem_only = json.loads(json.dumps(raw_payload))
+        gem_only["command"]["data"]["groups"] = [gem_only["command"]["data"]["groups"][0]]
+        parsed_gem_only = parse_agy_usage_payload(gem_only, now_ts=now_ts)
+        assert parsed_gem_only is not None
+        d_missing = evaluate_claude_gate({"antigravity": parsed_gem_only})
+        self.assertFalse(d_missing.allowed)
+        self.assertTrue(d_missing.requires_user_confirm)
+
+        # Failed status returns None so caller falls back cleanly
+        self.assertIsNone(parse_agy_usage_payload({"status": "ERROR", "command": {"data": {"groups": []}}}))
+
+    def test_fetch_local_antigravity_quota_uses_devnull_and_honors_disable_flag(self) -> None:
+        captured: dict = {}
+        sample_json = json.dumps(
+            {
+                "status": "SUCCESS",
+                "command": {
+                    "name": "usage",
+                    "data": {
+                        "groups": [
+                            {
+                                "name": "Claude and GPT models",
+                                "buckets": [{"id": "3p-weekly", "window": "weekly", "remaining_fraction": 0.85}],
+                            }
+                        ]
+                    },
+                },
+            }
+        )
+
+        def fake_run(cmd, **kwargs):
+            captured["cmd"] = cmd
+            captured.update(kwargs)
+            return subprocess.CompletedProcess(cmd, 0, stdout=sample_json, stderr="")
+
+        with patch.dict(os.environ, {"MVAI_DISABLE_LOCAL_AGY_USAGE": ""}, clear=False), patch(
+            "mvai.quota.subprocess.run", side_effect=fake_run
+        ):
+            res = fetch_local_antigravity_quota(timeout=12, agy_bin="/usr/local/bin/agy")
+        self.assertIsNotNone(res)
+        assert res is not None
+        self.assertEqual(res["claude_gpt"]["best_week_pct"], 85.0)
+        self.assertEqual(captured["cmd"], ["/usr/local/bin/agy", "usage", "--json"])
+        self.assertEqual(captured["stdin"], subprocess.DEVNULL)
+        self.assertEqual(captured["timeout"], 12)
+
+        with patch.dict(os.environ, {"MVAI_DISABLE_LOCAL_AGY_USAGE": "1"}, clear=False):
+            self.assertIsNone(fetch_local_antigravity_quota(agy_bin="/usr/local/bin/agy"))
+
+    def test_claude_dispatch_prefers_local_agy_over_stale_cpa_unless_account_pinned(self) -> None:
+        local_ag = {
+            "gemini": {"account_count": 1, "healthy_count": 1, "any_available": True, "blocked": False, "best_5h_pct": 90.0, "best_week_pct": 80.0, "accounts": []},
+            "claude_gpt": {
+                "account_count": 1,
+                "healthy_count": 1,
+                "any_available": True,
+                "blocked": False,
+                "best_5h_pct": 100.0,
+                "best_week_pct": 100.0,
+                "reset_5h_in_min": None,
+                "reset_week_in_min": 2000,
+                "accounts": [
+                    {
+                        "title": "local-antigravity",
+                        "five_hour_pct": 100.0,
+                        "weekly_pct": 100.0,
+                        "reset_5h_in_min": None,
+                        "reset_week_in_min": 2000,
+                        "blocked": False,
+                    }
+                ],
+            },
+        }
+        # Even if cpa-quota raises or lacks claude_gpt, local agy allows dispatch cleanly
+        with patch.dict(
+            os.environ,
+            {
+                "MVAI_ANTIGRAVITY_ACCOUNT": "",
+                "ANTIGRAVITY_LS_ADDRESS": "127.0.0.1:12345",
+                "ANTIGRAVITY_CSRF_TOKEN": "tok",
+            },
+            clear=False,
+        ), patch("mvai.claude_bridge.fetch_local_antigravity_quota", return_value=local_ag), patch(
+            "mvai.claude_bridge.fetch_quota_summary", side_effect=RuntimeError("cpa missing claude_gpt")
+        ), patch(
+            "mvai.claude_bridge._ls_post", return_value={"conversation": {"id": "conv-local-ok"}}
+        ):
+            res = dispatch_claude_ui(prompt="Review layout", mode="review", wait=False)
+        self.assertEqual(res.status, "STARTED_ASYNC")
+        self.assertEqual(res.conversation_id, "conv-local-ok")
+        self.assertEqual(res.quota_5h_pct, 100.0)
+        self.assertEqual(res.quota_week_pct, 100.0)
+
+        # When MVAI_ANTIGRAVITY_ACCOUNT is explicitly pinned, bypass local agy and consult cpa-quota
+        stale_cpa = _sample_summary(claude_5h=None, claude_wk=None, claude_blocked=True)
+        with patch.dict(os.environ, {"MVAI_ANTIGRAVITY_ACCOUNT": "alice@example.com"}, clear=False), patch(
+            "mvai.claude_bridge.fetch_local_antigravity_quota", return_value=local_ag
+        ) as mock_local, patch("mvai.claude_bridge.fetch_quota_summary", return_value=stale_cpa):
+            res_pinned = dispatch_claude_ui(prompt="Review layout", mode="review", wait=False)
+        mock_local.assert_not_called()
+        self.assertEqual(res_pinned.status, "QUOTA_CONFIRM_REQUIRED")
+
+    def test_cli_help_formats_percent_signs_without_argparse_error(self) -> None:
+        import argparse
+        from mvai.cli import build_parser
+
+        parser = build_parser()
+        root_help = parser.format_help()
+        self.assertIn("10%", root_help)
+        # Also verify subcommand help formatting (quota, review, claude-ui)
+        sub_actions = [a for a in parser._actions if isinstance(a, argparse._SubParsersAction)]
+        self.assertTrue(sub_actions)
+        for name in ("quota", "review", "claude-ui"):
+            sub_help = sub_actions[0].choices[name].format_help()
+            self.assertIn(f"mvai {name}", sub_help)
+            if name in ("review", "claude-ui"):
+                self.assertIn("10%", sub_help)
+
+    def test_cmd_quota_merges_local_agy_with_cpa_codex(self) -> None:
+        import io
+        from contextlib import redirect_stdout
+
+        stale_cpa = {
+            "ok": True,
+            "cached_only": False,
+            "antigravity": {
+                "gemini": {"best_5h_pct": None, "best_week_pct": 100.0},
+                "claude_gpt": {"account_count": 0, "any_available": False, "blocked": False, "accounts": []},
+            },
+            "codex": {
+                "account_count": 1,
+                "healthy_count": 1,
+                "any_available": True,
+                "best_5h_pct": None,
+                "best_week_pct": 81.0,
+            },
+        }
+        local_ag = {
+            "gemini": {"best_5h_pct": 93.0, "best_week_pct": 76.0, "accounts": []},
+            "claude_gpt": {
+                "account_count": 1,
+                "healthy_count": 1,
+                "any_available": True,
+                "blocked": False,
+                "best_5h_pct": 100.0,
+                "best_week_pct": 100.0,
+                "reset_5h_in_min": None,
+                "reset_week_in_min": 2100,
+                "accounts": [
+                    {
+                        "title": "local-antigravity",
+                        "five_hour_pct": 100.0,
+                        "weekly_pct": 100.0,
+                        "reset_5h_in_min": None,
+                        "reset_week_in_min": 2100,
+                        "blocked": False,
+                    }
+                ],
+            },
+        }
+        buf = io.StringIO()
+        with patch.dict(os.environ, {"MVAI_ANTIGRAVITY_ACCOUNT": ""}, clear=False), patch(
+            "mvai.cli.load_quota_token", return_value="tok"
+        ), patch("mvai.cli.load_urzon_api_key", return_value=None), patch(
+            "mvai.cli.fetch_quota_summary", return_value=stale_cpa
+        ), patch("mvai.cli.fetch_local_antigravity_quota", return_value=local_ag):
+            with redirect_stdout(buf):
+                rc = cli_main(["quota"])
+        self.assertEqual(rc, 0)
+        out = json.loads(buf.getvalue())
+        self.assertEqual(out["antigravity_source"], "agy-cli")
+        self.assertEqual(out["gemini"], {"5h_pct": 93.0, "week_pct": 76.0})
+        self.assertTrue(out["claude_opus_gate"]["allowed"])
+        self.assertEqual(out["claude_opus_gate"]["five_hour_pct"], 100.0)
+        self.assertTrue(out["gpt_codex_gate"]["allowed"])
+        self.assertEqual(out["gpt_codex_gate"]["codex_summary_pct"], 81.0)
 
 
 class EscalationAndReceiptTests(unittest.TestCase):

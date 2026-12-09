@@ -12,7 +12,15 @@ import urllib.request
 from dataclasses import dataclass
 from typing import Any
 
-from mvai.config import get_low_quota_threshold_pct, get_quota_url, load_quota_token, resolve_agy_bin
+from mvai.config import (
+    get_gpt_api_base,
+    get_gpt_model,
+    get_gpt_reasoning_effort,
+    get_low_quota_threshold_pct,
+    get_quota_url,
+    load_quota_token,
+    resolve_agy_bin,
+)
 
 
 @dataclass
@@ -30,11 +38,11 @@ class ClaudeGateDecision:
 class GptGateDecision:
     allowed: bool
     requires_user_confirm: bool
-    preferred_channel: str
-    backup_channel: str | None
-    codex_healthy: bool
-    urzon_healthy: bool
-    codex_summary_pct: float | None
+    channel: str
+    api_base: str
+    model: str
+    reasoning_effort: str
+    api_key_present: bool
     reason: str
 
 
@@ -368,86 +376,35 @@ def evaluate_claude_gate(
 
 
 def evaluate_gpt_gate(
-    summary: dict[str, Any],
-    has_urzon_key: bool = False,
-    urzon_pool_healthy: bool | None = None,
-    threshold_pct: float | None = None,
-    prefer: str = "codex-cli",
+    has_api_key: bool = False,
+    api_base: str | None = None,
+    model: str | None = None,
+    reasoning_effort: str | None = None,
 ) -> GptGateDecision:
-    limit = get_low_quota_threshold_pct() if threshold_pct is None else float(threshold_pct)
-    cx = summary.get("codex") if isinstance(summary.get("codex"), dict) else {}
-    accounts = cx.get("accounts")
-
-    if isinstance(accounts, list) and accounts:
-        pinned_cx = os.getenv("MVAI_CODEX_ACCOUNT", "").strip().lower()
-        local_scoped = [
-            a for a in accounts if isinstance(a, dict) and (not pinned_cx or str(a.get("title") or "").lower() == pinned_cx)
-        ]
-        local_checks = [_account_passes_threshold(a, ("five_hour_pct", "weekly_pct"), limit) for a in local_scoped]
-        # Local Codex CLI uses one signed-in account: require all matching accounts > limit (conservative when unpinned)
-        codex_ok = bool(local_scoped) and all(ok for ok, _ in local_checks)
-
-        # CPA HTTP pool (`urzon-api`) load-balances across ANY healthy account in `accounts`
-        pool_checks = [
-            _account_passes_threshold(a, ("five_hour_pct", "weekly_pct"), limit)
-            for a in accounts
-            if isinstance(a, dict)
-        ]
-        pool_any_ok = any(ok for ok, _ in pool_checks)
-        non_null_bnecks = [b for _, b in local_checks if b is not None]
-        min_codex_pct = min(non_null_bnecks) if non_null_bnecks else None
-    else:
-        any_avail = bool(cx.get("any_available", False))
-        present_windows = [
-            float(v)
-            for v in (cx.get("best_5h_pct"), cx.get("best_week_pct"))
-            if isinstance(v, (int, float))
-        ]
-        min_codex_pct = min(present_windows) if present_windows else None
-        codex_ok = any_avail and (min_codex_pct is None or min_codex_pct > limit)
-        pool_any_ok = codex_ok
-
-    if urzon_pool_healthy is None:
-        urzon_ok = bool(has_urzon_key) and pool_any_ok
-    else:
-        urzon_ok = bool(has_urzon_key) and bool(urzon_pool_healthy)
-
-    channels: list[str] = []
-    if prefer == "urzon-api":
-        if urzon_ok:
-            channels.append("urzon-api")
-        if codex_ok:
-            channels.append("codex-cli")
-    else:
-        if codex_ok:
-            channels.append("codex-cli")
-        if urzon_ok:
-            channels.append("urzon-api")
-
-    if not channels:
+    base = (api_base or get_gpt_api_base()).rstrip("/")
+    chosen_model = (model or get_gpt_model()).strip()
+    chosen_effort = (reasoning_effort or get_gpt_reasoning_effort()).strip() or "high"
+    if has_api_key:
         return GptGateDecision(
-            allowed=False,
-            requires_user_confirm=True,
-            preferred_channel="",
-            backup_channel=None,
-            codex_healthy=codex_ok,
-            urzon_healthy=urzon_ok,
-            codex_summary_pct=min_codex_pct,
-            reason=(
-                f"Both local Codex CLI (best bottleneck={min_codex_pct if min_codex_pct is not None else 'N/A'}%) "
-                f"and api.ur-zon.com fallback are at/below {limit:.1f}% or unavailable."
-            ),
+            allowed=True,
+            requires_user_confirm=False,
+            channel="wenvel-api",
+            api_base=base,
+            model=chosen_model,
+            reasoning_effort=chosen_effort,
+            api_key_present=True,
+            reason=f"Ready ({base}, model={chosen_model}, effort={chosen_effort})",
         )
-
-    preferred = channels[0]
-    backup = channels[1] if len(channels) > 1 else ("urzon-api" if preferred == "codex-cli" and has_urzon_key else None)
     return GptGateDecision(
-        allowed=True,
+        allowed=False,
         requires_user_confirm=False,
-        preferred_channel=preferred,
-        backup_channel=backup,
-        codex_healthy=codex_ok,
-        urzon_healthy=urzon_ok,
-        codex_summary_pct=min_codex_pct,
-        reason=f"Selected {preferred}" + (f" (backup: {backup})" if backup else ""),
+        channel="",
+        api_base=base,
+        model=chosen_model,
+        reasoning_effort=chosen_effort,
+        api_key_present=False,
+        reason=(
+            "Missing GPT API key (~/.config/mvai/gpt_api.key, ~/.config/mvai/wenvel_api.key, "
+            "or MVAI_GPT_API_KEY)."
+        ),
     )

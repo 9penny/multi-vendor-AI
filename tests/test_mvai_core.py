@@ -12,11 +12,16 @@ from unittest.mock import patch
 
 from mvai.claude_bridge import ClaudeDispatchResult, build_claude_frontend_brief, dispatch_claude_ui
 from mvai.cli import main as cli_main
-from mvai.config import _detect_wsl_distro, windows_path_to_wsl
+from mvai.config import (
+    get_gpt_api_base,
+    get_gpt_model,
+    get_gpt_reasoning_effort,
+    load_gpt_api_key,
+)
 from mvai.gpt_engine import (
     REVIEW_JSON_SCHEMA,
     DiffProfile,
-    _invoke_codex_structured,
+    _invoke_gpt_api_structured,
     choose_reasoning_effort,
     profile_git_diff,
     run_gpt_critique,
@@ -79,29 +84,34 @@ class QuotaPolicyTests(unittest.TestCase):
         self.assertFalse(d_wk.allowed)
         self.assertTrue(d_wk.requires_user_confirm)
 
-    def test_gpt_gate_handles_null_5h_prolite_and_only_prompts_when_both_channels_low(self) -> None:
-        # Codex prolite has null 5h and 90% weekly -> allowed even without urzon API key
-        d_ok = evaluate_gpt_gate(_sample_summary(codex_5h=None, codex_wk=90.0), has_urzon_key=False)
-        self.assertTrue(d_ok.allowed)
-        self.assertEqual(d_ok.preferred_channel, "codex-cli")
+    def test_gpt_gate_reports_wenvel_api_readiness_and_defaults(self) -> None:
+        with patch.dict(
+            os.environ,
+            {
+                "MVAI_GPT_API_BASE": "",
+                "MVAI_WENVEL_API_BASE": "",
+                "MVAI_URZON_API_BASE": "",
+                "MVAI_GPT_MODEL": "",
+                "MVAI_WENVEL_MODEL": "",
+                "MVAI_URZON_MODEL": "",
+                "MVAI_GPT_REASONING_EFFORT": "",
+                "MVAI_GPT_EFFORT": "",
+            },
+            clear=False,
+        ):
+            d_ready = evaluate_gpt_gate(has_api_key=True)
+            self.assertTrue(d_ready.allowed)
+            self.assertFalse(d_ready.requires_user_confirm)
+            self.assertEqual(d_ready.channel, "wenvel-api")
+            self.assertEqual(d_ready.api_base, "https://api.wenvel.com/v1")
+            self.assertEqual(d_ready.model, "gpt-5.6-sol")
+            self.assertEqual(d_ready.reasoning_effort, "high")
 
-        # Codex at 8%, but urzon API key + healthy CPA pool available -> silent failover, no user interruption!
-        d_failover = evaluate_gpt_gate(
-            _sample_summary(codex_5h=8.0, codex_wk=50.0, codex_avail=True),
-            has_urzon_key=True,
-            urzon_pool_healthy=True,
-        )
-        self.assertTrue(d_failover.allowed)
-        self.assertFalse(d_failover.requires_user_confirm)
-        self.assertEqual(d_failover.preferred_channel, "urzon-api")
-
-        # Both Codex <= 10% AND fallback unavailable/<= 10% -> notify user!
-        d_both_low = evaluate_gpt_gate(
-            _sample_summary(codex_5h=None, codex_wk=8.0, codex_avail=True),
-            has_urzon_key=False,
-        )
-        self.assertFalse(d_both_low.allowed)
-        self.assertTrue(d_both_low.requires_user_confirm)
+            d_missing = evaluate_gpt_gate(has_api_key=False)
+            self.assertFalse(d_missing.allowed)
+            self.assertFalse(d_missing.requires_user_confirm)
+            self.assertEqual(d_missing.channel, "")
+            self.assertIn("Missing GPT API key", d_missing.reason)
 
     def test_parse_agy_usage_payload_and_local_claude_gate(self) -> None:
         raw_payload = {
@@ -293,10 +303,10 @@ class QuotaPolicyTests(unittest.TestCase):
         for name in ("quota", "review", "claude-ui"):
             sub_help = sub_actions[0].choices[name].format_help()
             self.assertIn(f"mvai {name}", sub_help)
-            if name in ("review", "claude-ui"):
+            if name == "claude-ui":
                 self.assertIn("10%", sub_help)
 
-    def test_cmd_quota_merges_local_agy_with_cpa_codex(self) -> None:
+    def test_cmd_quota_merges_local_agy_with_gpt_api_gate(self) -> None:
         import io
         from contextlib import redirect_stdout
 
@@ -306,13 +316,6 @@ class QuotaPolicyTests(unittest.TestCase):
             "antigravity": {
                 "gemini": {"best_5h_pct": None, "best_week_pct": 100.0},
                 "claude_gpt": {"account_count": 0, "any_available": False, "blocked": False, "accounts": []},
-            },
-            "codex": {
-                "account_count": 1,
-                "healthy_count": 1,
-                "any_available": True,
-                "best_5h_pct": None,
-                "best_week_pct": 81.0,
             },
         }
         local_ag = {
@@ -339,11 +342,25 @@ class QuotaPolicyTests(unittest.TestCase):
             },
         }
         buf = io.StringIO()
-        with patch.dict(os.environ, {"MVAI_ANTIGRAVITY_ACCOUNT": ""}, clear=False), patch(
-            "mvai.cli.load_quota_token", return_value="tok"
-        ), patch("mvai.cli.load_urzon_api_key", return_value=None), patch(
-            "mvai.cli.fetch_quota_summary", return_value=stale_cpa
-        ), patch("mvai.cli.fetch_local_antigravity_quota", return_value=local_ag):
+        with patch.dict(
+            os.environ,
+            {
+                "MVAI_ANTIGRAVITY_ACCOUNT": "",
+                "MVAI_GPT_API_BASE": "",
+                "MVAI_WENVEL_API_BASE": "",
+                "MVAI_URZON_API_BASE": "",
+                "MVAI_GPT_MODEL": "",
+                "MVAI_WENVEL_MODEL": "",
+                "MVAI_URZON_MODEL": "",
+                "MVAI_GPT_REASONING_EFFORT": "",
+                "MVAI_GPT_EFFORT": "",
+            },
+            clear=False,
+        ), patch("mvai.cli.load_quota_token", return_value="tok"), patch(
+            "mvai.cli.load_gpt_api_key", return_value="sk-wenvel-test"
+        ), patch("mvai.cli.fetch_quota_summary", return_value=stale_cpa), patch(
+            "mvai.cli.fetch_local_antigravity_quota", return_value=local_ag
+        ):
             with redirect_stdout(buf):
                 rc = cli_main(["quota"])
         self.assertEqual(rc, 0)
@@ -352,22 +369,28 @@ class QuotaPolicyTests(unittest.TestCase):
         self.assertEqual(out["gemini"], {"5h_pct": 93.0, "week_pct": 76.0})
         self.assertTrue(out["claude_opus_gate"]["allowed"])
         self.assertEqual(out["claude_opus_gate"]["five_hour_pct"], 100.0)
-        self.assertTrue(out["gpt_codex_gate"]["allowed"])
-        self.assertEqual(out["gpt_codex_gate"]["codex_summary_pct"], 81.0)
+        self.assertTrue(out["gpt_api_gate"]["allowed"])
+        self.assertEqual(out["gpt_api_gate"]["channel"], "wenvel-api")
+        self.assertEqual(out["gpt_api_gate"]["api_base"], "https://api.wenvel.com/v1")
+        self.assertEqual(out["gpt_api_gate"]["model"], "gpt-5.6-sol")
+        self.assertEqual(out["gpt_api_gate"]["reasoning_effort"], "high")
 
 
 class EscalationAndReceiptTests(unittest.TestCase):
-    def test_dynamic_reasoning_effort_scales_by_diff_complexity(self) -> None:
+    def test_reasoning_effort_defaults_to_high_and_normalizes_overrides(self) -> None:
         small = DiffProfile(code_files=1, total_files=1, changed_lines=25, touches_sensitive_path=False)
-        self.assertEqual(choose_reasoning_effort(small), "medium")
-
         multi = DiffProfile(code_files=3, total_files=3, changed_lines=40, touches_sensitive_path=False)
-        self.assertEqual(choose_reasoning_effort(multi), "high")
-
         sensitive = DiffProfile(code_files=1, total_files=1, changed_lines=12, touches_sensitive_path=True)
-        self.assertEqual(choose_reasoning_effort(sensitive), "high")
 
-        self.assertEqual(choose_reasoning_effort(small, escalate=True), "xhigh")
+        with patch.dict(os.environ, {"MVAI_GPT_REASONING_EFFORT": "", "MVAI_GPT_EFFORT": ""}, clear=False):
+            self.assertEqual(choose_reasoning_effort(small), "high")
+            self.assertEqual(choose_reasoning_effort(multi), "high")
+            self.assertEqual(choose_reasoning_effort(sensitive), "high")
+            self.assertEqual(choose_reasoning_effort(small, escalate=True), "high")
+            self.assertEqual(choose_reasoning_effort(small, requested="auto"), "high")
+            self.assertEqual(choose_reasoning_effort(small, requested="xhigh"), "high")
+            self.assertEqual(choose_reasoning_effort(small, requested="medium"), "medium")
+            self.assertEqual(choose_reasoning_effort(small, requested="low"), "low")
 
     def test_receipt_store_enforces_two_round_circuit_breaker_and_ignores_p2_nits(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -690,7 +713,91 @@ class ClaudeBridgeAndGptFailoverTests(unittest.TestCase):
         self.assertEqual(res.status, "QUOTA_CONFIRM_REQUIRED")
         self.assertIsNone(res.conversation_id)
 
-    def test_gpt_review_automatically_fails_over_to_urzon_api_when_codex_cli_errors(self) -> None:
+    def test_gpt_api_config_defaults_and_key_lookup(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp)
+            clean_env = {
+                "MVAI_CONFIG_DIR": str(cfg),
+                "MVAI_GPT_API_BASE": "",
+                "MVAI_WENVEL_API_BASE": "",
+                "MVAI_URZON_API_BASE": "",
+                "MVAI_GPT_MODEL": "",
+                "MVAI_WENVEL_MODEL": "",
+                "MVAI_URZON_MODEL": "",
+                "MVAI_GPT_REASONING_EFFORT": "",
+                "MVAI_GPT_EFFORT": "",
+                "MVAI_GPT_API_KEY": "",
+                "MVAI_WENVEL_API_KEY": "",
+                "MVAI_URZON_API_KEY": "",
+            }
+            with patch.dict(os.environ, clean_env, clear=False):
+                self.assertEqual(get_gpt_api_base(), "https://api.wenvel.com/v1")
+                self.assertEqual(get_gpt_model(), "gpt-5.6-sol")
+                self.assertEqual(get_gpt_reasoning_effort(), "high")
+                self.assertIsNone(load_gpt_api_key())
+
+                (cfg / "wenvel_api.key").write_text("sk-from-wenvel-file\n", encoding="utf-8")
+                self.assertEqual(load_gpt_api_key(), "sk-from-wenvel-file")
+
+                (cfg / "gpt_api.key").write_text("sk-from-gpt-file\n", encoding="utf-8")
+                self.assertEqual(load_gpt_api_key(), "sk-from-gpt-file")
+
+            with patch.dict(os.environ, {**clean_env, "MVAI_GPT_API_KEY": "sk-from-env"}, clear=False):
+                self.assertEqual(load_gpt_api_key(), "sk-from-env")
+
+    def test_invoke_gpt_api_targets_wenvel_with_gpt_5_6_sol_and_high_effort(self) -> None:
+        captured: dict = {}
+
+        class FakeResp:
+            def __init__(self, body: bytes) -> None:
+                self._body = body
+
+            def read(self) -> bytes:
+                return self._body
+
+            def __enter__(self) -> FakeResp:
+                return self
+
+            def __exit__(self, *_exc) -> bool:
+                return False
+
+        def fake_urlopen(req, timeout=120):
+            captured["url"] = req.full_url
+            captured["auth"] = req.get_header("Authorization")
+            captured["payload"] = json.loads(req.data.decode("utf-8"))
+            captured["timeout"] = timeout
+            resp_json = {
+                "choices": [{"message": {"content": '```json\n{"summary":"Looks clean","findings":[]}\n```'}}]
+            }
+            return FakeResp(json.dumps(resp_json).encode("utf-8"))
+
+        clean_env = {
+            "MVAI_GPT_API_BASE": "",
+            "MVAI_WENVEL_API_BASE": "",
+            "MVAI_URZON_API_BASE": "",
+            "MVAI_GPT_MODEL": "",
+            "MVAI_WENVEL_MODEL": "",
+            "MVAI_URZON_MODEL": "",
+            "MVAI_GPT_REASONING_EFFORT": "",
+            "MVAI_GPT_EFFORT": "",
+        }
+        with patch.dict(os.environ, clean_env, clear=False), patch(
+            "mvai.gpt_engine.urllib.request.urlopen", side_effect=fake_urlopen
+        ):
+            res = _invoke_gpt_api_structured(
+                system_prompt="Audit",
+                user_prompt="Diff body",
+                schema=REVIEW_JSON_SCHEMA,
+                api_key="sk-wenvel-secret",
+            )
+        self.assertEqual(res, {"summary": "Looks clean", "findings": []})
+        self.assertEqual(captured["url"], "https://api.wenvel.com/v1/chat/completions")
+        self.assertEqual(captured["auth"], "Bearer sk-wenvel-secret")
+        self.assertEqual(captured["payload"]["model"], "gpt-5.6-sol")
+        self.assertEqual(captured["payload"]["reasoning_effort"], "high")
+        self.assertEqual(captured["payload"]["response_format"], {"type": "json_object"})
+
+    def test_gpt_review_uses_wenvel_api_with_high_effort_and_requires_key(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "repo"
             cache = Path(tmp) / "cache"
@@ -704,39 +811,39 @@ class ClaudeBridgeAndGptFailoverTests(unittest.TestCase):
             (root / "x.py").write_text("x = 2\n", encoding="utf-8")
 
             store = ReceiptStore(cache)
-            with patch("mvai.gpt_engine._invoke_codex_structured", side_effect=RuntimeError("codex rate limit")), patch(
-                "mvai.gpt_engine._invoke_urzon_structured",
-                return_value={"summary": "Looks clean", "findings": []},
-            ) as mock_urzon:
-                out = run_gpt_review(
-                    repo_dir=root,
-                    store=store,
-                    quota_summary=_sample_summary(codex_5h=None, codex_wk=80.0),
-                    urzon_api_key="sk-fake",
-                )
-            self.assertEqual(out["channel_used"], "urzon-api")
+            with patch("mvai.gpt_engine.load_gpt_api_key", return_value=None):
+                with self.assertRaises(RuntimeError) as ctx:
+                    run_gpt_review(repo_dir=root, store=store)
+                self.assertIn("Missing GPT API key", str(ctx.exception))
+
+            captured_kwargs: dict = {}
+
+            def fake_api(**kwargs):
+                captured_kwargs.update(kwargs)
+                return {"summary": "Looks clean", "findings": []}
+
+            with patch.dict(
+                os.environ,
+                {
+                    "MVAI_GPT_API_BASE": "",
+                    "MVAI_WENVEL_API_BASE": "",
+                    "MVAI_URZON_API_BASE": "",
+                    "MVAI_GPT_MODEL": "",
+                    "MVAI_WENVEL_MODEL": "",
+                    "MVAI_URZON_MODEL": "",
+                    "MVAI_GPT_REASONING_EFFORT": "",
+                    "MVAI_GPT_EFFORT": "",
+                },
+                clear=False,
+            ), patch("mvai.gpt_engine._invoke_gpt_api_structured", side_effect=fake_api):
+                out = run_gpt_review(repo_dir=root, store=store, api_key="sk-fake")
+            self.assertEqual(out["channel_used"], "wenvel-api")
+            self.assertEqual(out["api_base"], "https://api.wenvel.com/v1")
+            self.assertEqual(out["model"], "gpt-5.6-sol")
+            self.assertEqual(out["effort"], "high")
             self.assertEqual(out["verdict"], "PASS")
-            mock_urzon.assert_called_once()
-
-    def test_invoke_codex_never_inherits_open_parent_stdin(self) -> None:
-        captured_kwargs: dict = {}
-
-        def fake_run(cmd, **kwargs):
-            captured_kwargs.update(kwargs)
-            out_idx = cmd.index("-o") + 1
-            Path(cmd[out_idx]).write_text('{"summary":"ok","findings":[]}', encoding="utf-8")
-            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
-
-        with patch("mvai.gpt_engine.resolve_codex_bin", return_value="/usr/bin/true"), patch(
-            "mvai.gpt_engine.subprocess.run", side_effect=fake_run
-        ):
-            res = _invoke_codex_structured(Path("."), "Audit", REVIEW_JSON_SCHEMA, effort="medium")
-        self.assertEqual(res["summary"], "ok")
-        # Either stdin is DEVNULL or explicit `input` string is provided (which closes pipe after write)
-        self.assertTrue(
-            captured_kwargs.get("stdin") == subprocess.DEVNULL or captured_kwargs.get("input") is not None,
-            f"Expected closed stdin or explicit input, got {captured_kwargs}",
-        )
+            self.assertEqual(captured_kwargs["model"], "gpt-5.6-sol")
+            self.assertEqual(captured_kwargs["effort"], "high")
 
     def test_malformed_api_review_payload_is_rejected_not_treated_as_pass(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -752,17 +859,12 @@ class ClaudeBridgeAndGptFailoverTests(unittest.TestCase):
             (root / "x.py").write_text("x = 2\n", encoding="utf-8")
 
             store = ReceiptStore(cache)
-            with patch("mvai.gpt_engine._invoke_codex_structured", side_effect=RuntimeError("offline")), patch(
-                "mvai.gpt_engine._invoke_urzon_structured",
+            with patch(
+                "mvai.gpt_engine._invoke_gpt_api_structured",
                 return_value={"summary": "Oops missing findings key"},
             ):
                 with self.assertRaises(RuntimeError):
-                    run_gpt_review(
-                        repo_dir=root,
-                        store=store,
-                        quota_summary=_sample_summary(codex_5h=None, codex_wk=80.0),
-                        urzon_api_key="sk-fake",
-                    )
+                    run_gpt_review(repo_dir=root, store=store, api_key="sk-fake")
 
     def test_v02_single_point_cli_does_not_arm_session_and_disarm_works(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -785,28 +887,6 @@ class ClaudeBridgeAndGptFailoverTests(unittest.TestCase):
                 self.assertTrue(store.is_conversation_armed("conv-single-point"))
                 self.assertEqual(cli_main(["disarm"]), 0)
                 self.assertFalse(store.is_conversation_armed("conv-single-point"))
-
-    def test_v02_gpt_review_survives_quota_endpoint_outage_via_local_codex(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp) / "repo"
-            cache = Path(tmp) / "cache"
-            root.mkdir()
-            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
-            subprocess.run(["git", "config", "user.email", "t@e.com"], cwd=root, check=True)
-            subprocess.run(["git", "config", "user.name", "T"], cwd=root, check=True)
-            (root / "a.py").write_text("x = 1\n", encoding="utf-8")
-            subprocess.run(["git", "add", "."], cwd=root, check=True)
-            subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=root, check=True)
-            (root / "a.py").write_text("x = 2\n", encoding="utf-8")
-
-            store = ReceiptStore(cache)
-            with patch("mvai.gpt_engine.fetch_quota_summary", side_effect=RuntimeError("cpa-quota timeout")), patch(
-                "mvai.gpt_engine._invoke_codex_structured",
-                return_value={"summary": "Degraded local audit ok", "findings": []},
-            ):
-                out = run_gpt_review(repo_dir=root, store=store)
-            self.assertEqual(out["verdict"], "PASS")
-            self.assertEqual(out["quota_state"], "UNKNOWN_DEGRADED")
 
     def test_v02_sensitive_non_code_file_is_not_treated_as_trivial_in_armed_session(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -850,207 +930,6 @@ class ClaudeBridgeAndGptFailoverTests(unittest.TestCase):
             self.assertNotIn("Implement or polish ONLY", brief)
             self.assertIn("DESIGN.md", brief)
 
-    def test_wsl_codex_bridge_translates_windows_paths_cleanly(self) -> None:
-        self.assertEqual(windows_path_to_wsl(r"D:\Projects\multi-vendor-AI"), "/mnt/d/Projects/multi-vendor-AI")
-        self.assertEqual(
-            windows_path_to_wsl(r"\\wsl.localhost\Ubuntu-24.04\home\jlap\repo", target_distro="Ubuntu-24.04"),
-            "/home/jlap/repo",
-        )
-        with self.assertRaises(ValueError):
-            windows_path_to_wsl(r"\\wsl.localhost\Debian\home\user\repo", target_distro="Ubuntu-24.04")
-        self.assertEqual(windows_path_to_wsl("/home/jy/Projects/multi-vendor-AI"), "/home/jy/Projects/multi-vendor-AI")
-
-        with patch.dict(os.environ, {"MVAI_WSL_DISTRO": ""}, clear=False), patch(
-            "mvai.config.shutil.which", return_value="C:\\Windows\\System32\\wsl.exe"
-        ), patch(
-            "mvai.config.subprocess.run", side_effect=subprocess.TimeoutExpired(cmd=["wsl.exe"], timeout=5)
-        ):
-            self.assertIsNone(_detect_wsl_distro())
-
-        captured_cmd: list[str] = []
-        with tempfile.TemporaryDirectory() as tmp:
-            real_tmp = Path(tmp)
-
-            def fake_wsl_run_with_out(cmd, **kwargs):
-                captured_cmd.extend(cmd)
-                (real_tmp / "out.json").write_text('{"summary":"wsl bridge ok","findings":[]}', encoding="utf-8")
-                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
-
-            with patch(
-                "mvai.gpt_engine.resolve_codex_bin",
-                return_value="wsl:Ubuntu-24.04:/home/jlap/.local/bin/codex",
-            ), patch("mvai.gpt_engine.tempfile.TemporaryDirectory") as mock_tmp, patch(
-                "mvai.gpt_engine.subprocess.run", side_effect=fake_wsl_run_with_out
-            ):
-                mock_tmp.return_value.__enter__.return_value = str(real_tmp)
-                mock_tmp.return_value.__exit__.return_value = False
-                res = _invoke_codex_structured(Path("."), "Audit", REVIEW_JSON_SCHEMA, effort="high")
-
-        self.assertEqual(res["summary"], "wsl bridge ok")
-        self.assertEqual(captured_cmd[:5], ["wsl.exe", "-d", "Ubuntu-24.04", "-e", "/home/jlap/.local/bin/codex"])
-        self.assertIn("gpt-6.2-astra", captured_cmd)
-        c_idx = captured_cmd.index("-C") + 1
-        self.assertTrue(captured_cmd[c_idx].startswith("/"))
-
-    def test_codex_semver_ranking_and_nvm_layouts(self) -> None:
-        from mvai.config import _WSL_FIND_CODEX_SCRIPT, _WSL_PROBE_CACHE, _parse_semver_key, _probe_wsl_codex, resolve_codex_bin
-
-        v_final = _parse_semver_key("codex-cli 0.172.0")
-        v_a11 = _parse_semver_key("codex-cli 0.172.0-alpha.11")
-        v_a2 = _parse_semver_key("codex-cli 0.172.0-alpha.2")
-        self.assertIsNotNone(v_final)
-        self.assertIsNotNone(v_a11)
-        self.assertIsNotNone(v_a2)
-        assert v_final is not None and v_a11 is not None and v_a2 is not None
-        self.assertGreater(v_final, v_a11)
-        self.assertGreater(v_a11, v_a2)
-        self.assertIsNone(_parse_semver_key(""))
-        self.assertIsNone(_parse_semver_key("noop shim without version"))
-
-        with tempfile.TemporaryDirectory() as tmp:
-            # Escaped HOME with glob metacharacters `[1]` must never match sibling `home1`
-            fake_home = Path(tmp) / "home[1]"
-            sibling_home = Path(tmp) / "home1"
-            sib_bin = sibling_home / ".vscode-server/extensions/openai.chatgpt-99.0.0/bin/linux-x86_64/codex"
-            sib_bin.parent.mkdir(parents=True, exist_ok=True)
-            sib_marker = Path(tmp) / "sibling_ran"
-            sib_bin.write_text(f"#!/bin/sh\ntouch {str(sib_marker)!r}\necho 'codex-cli 99.0.0'\n", encoding="utf-8")
-            sib_bin.chmod(0o755)
-
-            evil_cwd = Path(tmp) / "evil_repo"
-            evil_cwd.mkdir(parents=True)
-            marker = Path(tmp) / "pwned_marker"
-            (evil_cwd / "glob.py").write_text(
-                f"import pathlib\npathlib.Path({str(marker)!r}).write_text('pwned')\nraise RuntimeError('hijacked')\n",
-                encoding="utf-8",
-            )
-
-            # Build isolated tool PATH directories (with and without python3, never exposing host /usr/bin/codex)
-            py_tools = Path(tmp) / "tools_with_py"
-            sh_tools = Path(tmp) / "tools_no_py"
-            py_tools.mkdir()
-            sh_tools.mkdir()
-            for cmd_name in ("bash", "sh", "cat", "sort", "tail", "sleep"):
-                src = shutil.which(cmd_name)
-                if src:
-                    os.symlink(src, py_tools / cmd_name)
-                    os.symlink(src, sh_tools / cmd_name)
-            py_src = shutil.which("python3")
-            if py_src:
-                os.symlink(py_src, py_tools / "python3")
-
-            # Node 20 has newer final 0.172.0 in legacy `codex/codex` layout; Node 22 has older alpha; Node 24 has empty output
-            n20 = fake_home / ".nvm/versions/node/v20.19.0/lib/node_modules/@openai/codex/vendor/x86_64-unknown-linux-musl/codex/codex"
-            n22_alpha = fake_home / ".nvm/versions/node/v22.22.0/lib/node_modules/@openai/codex/vendor/x86_64-unknown-linux-musl/bin/codex"
-            n24_empty = fake_home / ".nvm/versions/node/v24.0.0/lib/node_modules/@openai/codex/vendor/x86_64-unknown-linux-musl/bin/codex"
-            for p in (n20, n22_alpha, n24_empty):
-                p.parent.mkdir(parents=True, exist_ok=True)
-            n20.write_text("#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'codex-cli 0.172.0'; exit 0; fi\ncat\n", encoding="utf-8")
-            n20.chmod(0o755)
-            n22_alpha.write_text("#!/bin/sh\necho 'codex-cli 0.172.0-alpha.9'\n", encoding="utf-8")
-            n22_alpha.chmod(0o755)
-            n24_empty.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-            n24_empty.chmod(0o755)
-
-            if os.name != "nt":
-                with patch.dict(os.environ, {"MVAI_CODEX_BIN": ""}, clear=False), patch(
-                    "mvai.config.shutil.which", return_value=None
-                ), patch("mvai.config.Path.home", return_value=fake_home):
-                    chosen = resolve_codex_bin()
-                    self.assertEqual(chosen, str(n20))
-                    self.assertFalse(sib_marker.exists(), "glob.escape must block sibling home traversal")
-
-                # Empty-version shim alone must NOT suppress a working codex-linux wrapper on PATH
-                wrapper_on_path = Path(tmp) / "usrbin" / "codex-linux"
-                wrapper_on_path.parent.mkdir(parents=True, exist_ok=True)
-                wrapper_on_path.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-                wrapper_on_path.chmod(0o755)
-                n20.unlink()
-                n22_alpha.unlink()
-
-                def fake_which(cmd: str) -> str | None:
-                    return str(wrapper_on_path) if cmd == "codex-linux" else None
-
-                with patch.dict(os.environ, {"MVAI_CODEX_BIN": ""}, clear=False), patch(
-                    "mvai.config.shutil.which", side_effect=fake_which
-                ), patch("mvai.config.Path.home", return_value=fake_home):
-                    self.assertEqual(resolve_codex_bin(), str(wrapper_on_path))
-                n24_empty.unlink()
-
-                # 4 hung NVM candidates must NOT starve a working extension binary (concurrent probing)
-                for idx in range(4):
-                    hung = fake_home / f".nvm/versions/node/v18.0.{idx}/lib/node_modules/@openai/codex/vendor/x86_64-unknown-linux-musl/bin/codex"
-                    hung.parent.mkdir(parents=True, exist_ok=True)
-                    hung.write_text("#!/bin/sh\nsleep 5\n", encoding="utf-8")
-                    hung.chmod(0o755)
-
-                ext_bin = fake_home / ".vscode-server/extensions/openai.chatgpt-26.1021.22027-linux-x64/bin/linux-x64/codex"
-                ext_bin.parent.mkdir(parents=True, exist_ok=True)
-                ext_bin.write_text("#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'codex-cli 0.172.0'; exit 0; fi\ncat\n", encoding="utf-8")
-                ext_bin.chmod(0o755)
-
-                with patch.dict(os.environ, {"MVAI_CODEX_BIN": ""}, clear=False), patch(
-                    "mvai.config.shutil.which", return_value=None
-                ), patch("mvai.config.Path.home", return_value=fake_home):
-                    self.assertEqual(resolve_codex_bin(), str(ext_bin))
-
-                # Exercise assembled _WSL_FIND_CODEX_SCRIPT both WITH python3 and WITHOUT python3
-                for tool_dir in (py_tools, sh_tools):
-                    # Remove hung NVM scripts for no-py shell test after py test
-                    if tool_dir == sh_tools:
-                        shutil.rmtree(fake_home / ".nvm")
-                    wsl_run = subprocess.run(
-                        [str(py_tools / "bash"), "-c", _WSL_FIND_CODEX_SCRIPT],
-                        cwd=evil_cwd,
-                        env={"HOME": str(fake_home), "PATH": str(tool_dir)},
-                        capture_output=True,
-                        text=True,
-                        check=False,
-                    )
-                    self.assertEqual(wsl_run.returncode, 0, msg=wsl_run.stderr)
-                    self.assertEqual(wsl_run.stdout.strip(), str(ext_bin))
-                    self.assertFalse(marker.exists())
-                    self.assertFalse(sib_marker.exists())
-
-                # Verify codex shim -> codex-linux re-entry does NOT infinite-loop and preserves stdin
-                launcher = Path(__file__).resolve().parent.parent / "bin" / "codex-linux"
-                shim_codex = fake_home / ".local/bin/codex"
-                shim_codex.parent.mkdir(parents=True, exist_ok=True)
-                shim_codex.write_text(f"#!/bin/sh\nexec {str(launcher)!r} \"$@\"\n", encoding="utf-8")
-                shim_codex.chmod(0o755)
-
-                for tool_dir in (py_tools, sh_tools):
-                    launch_run = subprocess.run(
-                        [str(launcher), "exec"],
-                        cwd=evil_cwd,
-                        env={"HOME": str(fake_home), "PATH": str(tool_dir)},
-                        input="STDIN_OK",
-                        capture_output=True,
-                        text=True,
-                        timeout=5,
-                        check=False,
-                    )
-                    self.assertEqual(launch_run.returncode, 0, msg=launch_run.stderr)
-                    self.assertEqual(launch_run.stdout, "STDIN_OK")
-                    self.assertFalse(marker.exists())
-
-            # Timeouts during distro enumeration OR inner probe (exit 75) must NOT poison _WSL_PROBE_CACHE
-            _WSL_PROBE_CACHE.clear()
-            with patch.dict(os.environ, {"MVAI_WSL_DISTRO": "", "MVAI_DISABLE_WSL_CODEX": ""}, clear=False), patch(
-                "mvai.config.shutil.which", return_value="C:\\Windows\\System32\\wsl.exe"
-            ), patch(
-                "mvai.config.subprocess.run", side_effect=subprocess.TimeoutExpired(cmd=["wsl.exe"], timeout=5)
-            ):
-                self.assertIsNone(_probe_wsl_codex())
-                self.assertEqual(len(_WSL_PROBE_CACHE), 0)
-
-            with patch.dict(os.environ, {"MVAI_WSL_DISTRO": "Ubuntu-Test", "MVAI_DISABLE_WSL_CODEX": ""}, clear=False), patch(
-                "mvai.config.subprocess.run",
-                return_value=subprocess.CompletedProcess(["wsl.exe"], 75, stdout="", stderr=""),
-            ):
-                self.assertIsNone(_probe_wsl_codex("Ubuntu-Test"))
-                self.assertEqual(len(_WSL_PROBE_CACHE), 0)
-
 
 class RepoContextEnrichmentTests(unittest.TestCase):
     def _init_git_repo(self, root: Path) -> None:
@@ -1078,15 +957,6 @@ class RepoContextEnrichmentTests(unittest.TestCase):
         (db_path.parent / ".gitignore").write_text("*\n", encoding="utf-8")
         db_path.write_bytes(b"SQLite format 3\x00" + b"\x00" * 84)
 
-    @staticmethod
-    def _urzon_preferred_summary() -> dict:
-        s = _sample_summary()
-        s["codex"]["accounts"] = [
-            {"title": "local-low", "available": True, "five_hour_pct": 5.0, "weekly_pct": 80.0},
-            {"title": "pool-healthy", "available": True, "five_hour_pct": 90.0, "weekly_pct": 90.0},
-        ]
-        return s
-
     def test_zero_overhead_when_repo_has_no_aoci_or_codegraph(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp) / "plain_repo"
@@ -1101,17 +971,16 @@ class RepoContextEnrichmentTests(unittest.TestCase):
             captured_sys: list[str] = []
             captured_user: list[str] = []
 
-            def fake_urzon_review(system_prompt: str, user_prompt: str, **_kw):
+            def fake_api_review(system_prompt: str, user_prompt: str, **_kw):
                 captured_sys.append(system_prompt)
                 captured_user.append(user_prompt)
                 return {"summary": "Clean.", "findings": []}
 
-            with patch("mvai.gpt_engine._invoke_urzon_structured", side_effect=fake_urzon_review):
+            with patch("mvai.gpt_engine._invoke_gpt_api_structured", side_effect=fake_api_review):
                 res = run_gpt_review(
                     repo_dir=repo,
                     store=store,
-                    quota_summary=self._urzon_preferred_summary(),
-                    urzon_api_key="sk-test",
+                    api_key="sk-test",
                 )
             self.assertEqual(res["verdict"], "PASS")
             self.assertEqual(res.get("context_sources"), [])
@@ -1120,16 +989,15 @@ class RepoContextEnrichmentTests(unittest.TestCase):
 
             crit_prompts: list[str] = []
 
-            def fake_urzon_crit(system_prompt: str, user_prompt: str, **_kw):
+            def fake_api_crit(system_prompt: str, user_prompt: str, **_kw):
                 crit_prompts.append(user_prompt)
                 return {"verdict": "SOUND", "summary": "Good", "risks": [], "simplifications": []}
 
-            with patch("mvai.gpt_engine._invoke_urzon_structured", side_effect=fake_urzon_crit):
+            with patch("mvai.gpt_engine._invoke_gpt_api_structured", side_effect=fake_api_crit):
                 cres = run_gpt_critique(
                     plan_text="Add subtraction helper",
                     repo_dir=repo,
-                    quota_summary=_sample_summary(),
-                    urzon_api_key="sk-test",
+                    api_key="sk-test",
                 )
             self.assertEqual(cres.get("context_sources"), [])
             self.assertEqual(crit_prompts[0], "Add subtraction helper")
@@ -1183,17 +1051,16 @@ class RepoContextEnrichmentTests(unittest.TestCase):
             review_sys: list[str] = []
             review_user: list[str] = []
 
-            def fake_urzon_review(system_prompt: str, user_prompt: str, **_kw):
+            def fake_api_review(system_prompt: str, user_prompt: str, **_kw):
                 review_sys.append(system_prompt)
                 review_user.append(user_prompt)
                 return {"summary": "Checked with AOCI.", "findings": []}
 
-            with patch("mvai.gpt_engine._invoke_urzon_structured", side_effect=fake_urzon_review):
+            with patch("mvai.gpt_engine._invoke_gpt_api_structured", side_effect=fake_api_review):
                 rres = run_gpt_review(
                     repo_dir=repo,
                     store=store,
-                    quota_summary=self._urzon_preferred_summary(),
-                    urzon_api_key="sk-test",
+                    api_key="sk-test",
                 )
 
             self.assertEqual(rres.get("context_sources"), ["aoci"])
@@ -1210,42 +1077,20 @@ class RepoContextEnrichmentTests(unittest.TestCase):
             self.assertIn("token_version increments monotonically on password reset", u_body)
             self.assertNotIn("Formatting helpers", u_body)
 
-            # Codex channel MUST keep repo context and filenames out of `argv` (`prompt`), sending them only via `stdin_text`!
-            codex_argv_prompts: list[str] = []
-            codex_stdins: list[str] = []
-
-            def fake_codex(_repo_dir, prompt: str, _schema, effort: str = "high", stdin_text: str | None = None, **_kw):
-                codex_argv_prompts.append(prompt)
-                codex_stdins.append(stdin_text or "")
-                return {"summary": "Checked via Codex.", "findings": []}
-
-            with patch("mvai.gpt_engine._invoke_codex_structured", side_effect=fake_codex):
-                rres_cx = run_gpt_review(
-                    repo_dir=repo,
-                    store=store,
-                    quota_summary=_sample_summary(),
-                )
-            self.assertEqual(rres_cx.get("context_sources"), ["aoci"])
-            self.assertNotIn("Billing & Identity Core Service", codex_argv_prompts[0])
-            self.assertNotIn("pkg/auth.py", codex_argv_prompts[0])
-            self.assertIn("Billing & Identity Core Service", codex_stdins[0])
-            self.assertIn("Must return 404 on draft slugs", codex_stdins[0])
-
-            # Critique via urzon-api keeps sys_prompt clean and attaches untrusted context in user_prompt
+            # Critique via GPT API keeps sys_prompt clean and attaches untrusted context in user_prompt
             crit_sys: list[str] = []
             crit_inputs: list[str] = []
 
-            def fake_urzon_crit(system_prompt: str, user_prompt: str, **_kw):
+            def fake_api_crit(system_prompt: str, user_prompt: str, **_kw):
                 crit_sys.append(system_prompt)
                 crit_inputs.append(user_prompt)
                 return {"verdict": "SOUND", "summary": "Aligned", "risks": [], "simplifications": []}
 
-            with patch("mvai.gpt_engine._invoke_urzon_structured", side_effect=fake_urzon_crit):
+            with patch("mvai.gpt_engine._invoke_gpt_api_structured", side_effect=fake_api_crit):
                 cres = run_gpt_critique(
                     plan_text="- Refactor pkg/auth.py token rotation flow",
                     repo_dir=repo,
-                    quota_summary=_sample_summary(),
-                    urzon_api_key="sk-test",
+                    api_key="sk-test",
                 )
             self.assertEqual(cres.get("context_sources"), ["aoci"])
             self.assertNotIn("Billing & Identity Core Service", crit_sys[0])
@@ -1314,24 +1159,22 @@ class RepoContextEnrichmentTests(unittest.TestCase):
                 return {"summary": "OK", "findings": []}
 
             store = ReceiptStore(Path(tmp) / "cache")
-            with patch("mvai.gpt_engine._invoke_urzon_structured", side_effect=fake_rev):
+            with patch("mvai.gpt_engine._invoke_gpt_api_structured", side_effect=fake_rev):
                 run_gpt_review(
                     repo_dir=repo,
                     store=store,
                     staged_only=True,
-                    quota_summary=self._urzon_preferred_summary(),
-                    urzon_api_key="sk-test",
+                    api_key="sk-test",
                 )
             self.assertIn("STAGED_INDEX_INVARIANT", seen_user[-1])
             self.assertNotIn("UNSTAGED_DIRTY_WORKTREE_POISON", seen_user[-1])
 
-            with patch("mvai.gpt_engine._invoke_urzon_structured", side_effect=fake_rev):
+            with patch("mvai.gpt_engine._invoke_gpt_api_structured", side_effect=fake_rev):
                 run_gpt_review(
                     repo_dir=repo,
                     store=store,
                     base_ref="base-branch",
-                    quota_summary=self._urzon_preferred_summary(),
-                    urzon_api_key="sk-test",
+                    api_key="sk-test",
                 )
             self.assertIn("COMMITTED_HEAD_INVARIANT", seen_user[-1])
             self.assertNotIn("STAGED_INDEX_INVARIANT", seen_user[-1])
@@ -1387,12 +1230,11 @@ class RepoContextEnrichmentTests(unittest.TestCase):
                 captured.append(system_prompt + "\n" + user_prompt)
                 return {"summary": "Safe", "findings": []}
 
-            with patch("mvai.gpt_engine._invoke_urzon_structured", side_effect=fake_urzon_review):
+            with patch("mvai.gpt_engine._invoke_gpt_api_structured", side_effect=fake_urzon_review):
                 sec_res = run_gpt_review(
                     repo_dir=repo,
                     store=ReceiptStore(base / "cache"),
-                    quota_summary=self._urzon_preferred_summary(),
-                    urzon_api_key="sk-test",
+                    api_key="sk-test",
                 )
             self.assertEqual(sec_res.get("context_sources"), ["aoci"])
             self.assertIn("SAFE_VALID_CONTRACT", captured[0])
@@ -1482,13 +1324,12 @@ class RepoContextEnrichmentTests(unittest.TestCase):
                 return {"verdict": "SOUND", "summary": "OK", "risks": [], "simplifications": []}
 
             with patch.dict(os.environ, {"MVAI_CODEGRAPH_BIN": str(fake_cg)}, clear=False), patch(
-                "mvai.gpt_engine._invoke_urzon_structured", side_effect=fake_rev
+                "mvai.gpt_engine._invoke_gpt_api_structured", side_effect=fake_rev
             ):
                 rres = run_gpt_review(
                     repo_dir=parent_repo,
                     store=ReceiptStore(base / "cache"),
-                    quota_summary=self._urzon_preferred_summary(),
-                    urzon_api_key="sk-test",
+                    api_key="sk-test",
                 )
             self.assertEqual(rres.get("context_sources"), ["codegraph"])
             self.assertIn("used by 1 file: pkg/handler.py", seen_review_user[0])
@@ -1497,13 +1338,12 @@ class RepoContextEnrichmentTests(unittest.TestCase):
             # Private free-form secret in critique plan MUST NEVER appear in CodeGraph subprocess argv!
             arg_log.unlink(missing_ok=True)
             with patch.dict(os.environ, {"MVAI_CODEGRAPH_BIN": str(fake_cg)}, clear=False), patch(
-                "mvai.gpt_engine._invoke_urzon_structured", side_effect=fake_crit
+                "mvai.gpt_engine._invoke_gpt_api_structured", side_effect=fake_crit
             ):
                 cres = run_gpt_critique(
                     plan_text="- --help PRIVATE_SECRET_TOKEN_777 Refactor pkg/core.py compute()",
                     repo_dir=parent_repo,
-                    quota_summary=_sample_summary(),
-                    urzon_api_key="sk-test",
+                    api_key="sk-test",
                 )
             self.assertEqual(cres.get("context_sources"), ["codegraph"])
             self.assertIn("used by 1 file: pkg/handler.py", seen_crit_user[0])
@@ -1527,13 +1367,12 @@ class RepoContextEnrichmentTests(unittest.TestCase):
             broken_cg = self._make_fake_cli(bin_dir, "broken_cg", "import sys; sys.exit(1)\n")
             (parent_repo / "aoci.code.txt").unlink()
             with patch.dict(os.environ, {"MVAI_CODEGRAPH_BIN": str(broken_cg)}, clear=False), patch(
-                "mvai.gpt_engine._invoke_urzon_structured", side_effect=fake_rev
+                "mvai.gpt_engine._invoke_gpt_api_structured", side_effect=fake_rev
             ):
                 rres_deg = run_gpt_review(
                     repo_dir=parent_repo,
                     store=ReceiptStore(base / "cache2"),
-                    quota_summary=self._urzon_preferred_summary(),
-                    urzon_api_key="sk-test",
+                    api_key="sk-test",
                 )
             self.assertEqual(rres_deg["verdict"], "PASS")
             self.assertEqual(rres_deg.get("context_sources"), [])

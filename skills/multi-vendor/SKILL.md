@@ -17,7 +17,7 @@ Coordinate three model families according to capability and quota economics (**G
 | :--- | :--- | :--- | :--- |
 | **Gemini (Main Session)** | Primary Orchestrator, codebase explorer, backend/glue implementation, test runner, and `@DESIGN.md` UI scaler | Current session + `invoke_subagent` (`pro`/`flash`) | Default workhorse |
 | **Claude Opus 5.5** | Frontend Design Director (`DESIGN.md` + hero exemplar) & bespoke UI component specialist | `mvai claude-ui` (or `/swarm` pinned worker on huge greenfield frontends) | Silent when both `5h > 10%` & `weekly > 10%`; **stop and ask Joey** if exit `20` (`<= 10%`) |
-| **GPT / Codex** | Read-only Architecture Oracle (`critique`) & Adversarial Code Gatekeeper (`review`) | `mvai critique` / `mvai review` (`codex-cli` + `api.ur-zon.com` auto-failover) | Silent auto-failover; **stop and ask Joey** only if exit `20` (both channels `<= 10%`) |
+| **GPT (`gpt-5.6-sol`)** | Architecture Oracle (`critique`) & Adversarial Code Gatekeeper (`review`) | `mvai critique` / `mvai review` (`https://api.wenvel.com/v1`, `reasoning_effort=high`) | Direct API channel (requires `~/.config/mvai/gpt_api.key` or `MVAI_GPT_API_KEY`) |
 
 ## 1. Frontend Aesthetic Workflow (`DESIGN.md` Anchor Pattern)
 
@@ -58,7 +58,7 @@ No model approves its own non-trivial code:
   mvai review --staged --repo /abs/repo
   git commit -m "..."
   ```
-  *(Reasoning effort scales automatically: `medium` for single-module diffs, `high` for multi-file/sensitive diffs, `--escalate` -> `xhigh` after two failed debugging attempts without modifying `~/.codex/config.toml`.)*
+  *(Uses `https://api.wenvel.com/v1` with model `gpt-5.6-sol` and default `reasoning_effort=high`; overridable via `--model` / `--effort` or `MVAI_GPT_MODEL` / `MVAI_GPT_REASONING_EFFORT`.)*
 - **Remediation & 2-Round Circuit Breaker**:
   - `PASS` / `PASS_WITH_NITS`: Receipt is automatically stamped for the current diff (`P2` nits are optional; do not churn unnecessarily).
   - `BLOCK` (exit `2`): Fix genuine `P0`/`P1` defects, re-run tests, and re-run `mvai review`.

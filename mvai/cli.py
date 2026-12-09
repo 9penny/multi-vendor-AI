@@ -13,15 +13,16 @@ from mvai.claude_bridge import dispatch_claude_ui
 from mvai.config import (
     get_cache_dir,
     get_claude_model,
-    get_codex_model,
     get_config_dir,
+    get_gpt_api_base,
+    get_gpt_model,
+    get_gpt_reasoning_effort,
     get_quota_url,
+    load_gpt_api_key,
     load_quota_token,
-    load_urzon_api_key,
     resolve_agy_bin,
     resolve_aoci_bin,
     resolve_codegraph_bin,
-    resolve_codex_bin,
 )
 from mvai.gpt_engine import run_gpt_critique, run_gpt_review
 from mvai.hook_gate import evaluate_pre_tool_use
@@ -69,16 +70,14 @@ def _fetch_doctor_and_quota_sources(has_q_tok: bool) -> tuple[dict[str, Any] | N
 
 def cmd_doctor(_args: argparse.Namespace) -> int:
     cfg_dir = get_config_dir()
-    codex_bin = resolve_codex_bin()
     agy_bin = resolve_agy_bin()
     has_q_tok = bool(load_quota_token())
-    has_urzon = bool(load_urzon_api_key())
+    has_gpt_key = bool(load_gpt_api_key())
     has_ls = bool(os.getenv("ANTIGRAVITY_LS_ADDRESS") and os.getenv("ANTIGRAVITY_CSRF_TOKEN"))
 
     cpa_sum, quota_err, local_ag = _fetch_doctor_and_quota_sources(has_q_tok)
     quota_ok = cpa_sum is not None
     claude_gate = None
-    gpt_gate = None
     ag_source: str | None = None
     if local_ag is not None:
         ag_source = "agy-cli"
@@ -86,11 +85,10 @@ def cmd_doctor(_args: argparse.Namespace) -> int:
     elif cpa_sum is not None:
         ag_source = "cpa-quota"
         claude_gate = dataclasses.asdict(evaluate_claude_gate(cpa_sum))
-    if cpa_sum is not None:
-        gpt_gate = dataclasses.asdict(evaluate_gpt_gate(cpa_sum, has_urzon_key=has_urzon))
+    gpt_gate = dataclasses.asdict(evaluate_gpt_gate(has_api_key=has_gpt_key))
 
     report = {
-        "ok": bool(codex_bin and (quota_ok or local_ag is not None)),
+        "ok": bool(has_gpt_key and (quota_ok or local_ag is not None)),
         "config_dir": str(cfg_dir),
         "quota_endpoint": get_quota_url(),
         "quota_token_present": has_q_tok,
@@ -99,11 +97,12 @@ def cmd_doctor(_args: argparse.Namespace) -> int:
         "agy_bin": agy_bin,
         "local_agy_quota_ok": local_ag is not None,
         "antigravity_quota_source": ag_source,
-        "codex_linux_bin": codex_bin,
-        "codex_default_model": get_codex_model() or None,
+        "gpt_api_base": get_gpt_api_base(),
+        "gpt_default_model": get_gpt_model(),
+        "gpt_default_effort": get_gpt_reasoning_effort(),
+        "gpt_api_key_present": has_gpt_key,
         "aoci_bin": resolve_aoci_bin(),
         "codegraph_bin": resolve_codegraph_bin(),
-        "urzon_api_key_present": has_urzon,
         "antigravity_ls_connected": has_ls,
         "claude_default_model": get_claude_model(),
         "claude_gate": claude_gate,
@@ -115,7 +114,7 @@ def cmd_doctor(_args: argparse.Namespace) -> int:
 
 def cmd_quota(_args: argparse.Namespace) -> int:
     has_q_tok = bool(load_quota_token())
-    has_urzon = bool(load_urzon_api_key())
+    has_gpt_key = bool(load_gpt_api_key())
     cpa_sum, cpa_err, local_ag = _fetch_doctor_and_quota_sources(has_q_tok)
 
     if cpa_sum is None and local_ag is None:
@@ -130,7 +129,7 @@ def cmd_quota(_args: argparse.Namespace) -> int:
         ag_source = "agy-cli"
 
     c_gate = evaluate_claude_gate(merged)
-    g_gate = evaluate_gpt_gate(merged, has_urzon_key=has_urzon)
+    g_gate = evaluate_gpt_gate(has_api_key=has_gpt_key)
 
     ag = merged.get("antigravity") or {}
     out: dict[str, Any] = {
@@ -142,7 +141,7 @@ def cmd_quota(_args: argparse.Namespace) -> int:
             "week_pct": (ag.get("gemini") or {}).get("best_week_pct"),
         },
         "claude_opus_gate": dataclasses.asdict(c_gate),
-        "gpt_codex_gate": dataclasses.asdict(g_gate),
+        "gpt_api_gate": dataclasses.asdict(g_gate),
     }
     if cpa_err:
         out["cpa_error"] = cpa_err
@@ -201,11 +200,9 @@ def cmd_review(args: argparse.Namespace) -> int:
         requested_effort=args.effort,
         escalate=args.escalate,
         extra_focus=args.focus or "",
-        confirm_low_quota=args.confirm_low_quota,
+        model=args.model,
     )
     _print_json(res)
-    if res.get("status") == "QUOTA_CONFIRM_REQUIRED":
-        return EXIT_QUOTA_CONFIRM
     if res.get("verdict") == "BLOCK":
         return 2
     if res.get("verdict") in ("ESCALATE_TO_HUMAN", "INCOMPLETE_TRUNCATED_DIFF"):
@@ -229,11 +226,9 @@ def cmd_critique(args: argparse.Namespace) -> int:
         plan_text=plan_text,
         repo_dir=repo_dir,
         effort=args.effort,
-        confirm_low_quota=args.confirm_low_quota,
+        model=args.model,
     )
     _print_json(res)
-    if res.get("status") == "QUOTA_CONFIRM_REQUIRED":
-        return EXIT_QUOTA_CONFIRM
     return 0
 
 
@@ -284,11 +279,11 @@ def cmd_hook_pre_tool(_args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="mvai",
-        description="Multi-Vendor AI Orchestrator (Gemini Orchestrator + Claude UI Specialist + GPT/Codex Gatekeeper)",
+        description="Multi-Vendor AI Orchestrator (Gemini Orchestrator + Claude UI Specialist + GPT API Gatekeeper)",
     )
     sub = p.add_subparsers(dest="cmd", required=True)
 
-    p_doc = sub.add_parser("doctor", help="Check quota endpoint, Linux codex CLI, and Antigravity bridge health")
+    p_doc = sub.add_parser("doctor", help="Check quota endpoint, GPT API config, and Antigravity bridge health")
     p_doc.set_defaults(func=cmd_doctor)
 
     p_arm = sub.add_parser("arm", help="Explicitly arm commit-review enforcement for the active Antigravity conversation")
@@ -305,23 +300,23 @@ def build_parser() -> argparse.ArgumentParser:
     p_quota = sub.add_parser("quota", help="Query real-time quota status and 10%% gate decisions")
     p_quota.set_defaults(func=cmd_quota)
 
-    p_rev = sub.add_parser("review", help="Run adversarial read-only GPT code review with 2-round circuit breaker")
+    p_rev = sub.add_parser("review", help="Run adversarial GPT API code review with 2-round circuit breaker")
     p_rev.add_argument("--repo", default=".", help="Target Git repository root (default: current directory)")
     p_rev.add_argument("--base", default=None, help="Optional base branch/ref to diff against")
     p_rev.add_argument("--staged", action="store_true", help="Audit staged index (`git diff --cached`) specifically")
-    p_rev.add_argument("--effort", choices=["auto", "medium", "high", "xhigh"], default="auto")
-    p_rev.add_argument("--escalate", action="store_true", help="Escalate to xhigh reasoning")
+    p_rev.add_argument("--model", default=None, help="Override GPT model ID (default: gpt-5.6-sol)")
+    p_rev.add_argument("--effort", choices=["auto", "low", "medium", "high", "xhigh"], default="high")
+    p_rev.add_argument("--escalate", action="store_true", help="Force high reasoning effort")
     p_rev.add_argument("--reset-rounds", action="store_true", help="Reset prior sticky escalation state after human approval")
     p_rev.add_argument("--focus", default="", help="Extra domain focus instructions for the auditor")
-    p_rev.add_argument("--confirm-low-quota", action="store_true", help="Proceed only after user explicitly approves <=10%% quota")
     p_rev.set_defaults(func=cmd_review)
 
-    p_crit = sub.add_parser("critique", help="Run GPT architecture / plan critique prior to coding")
+    p_crit = sub.add_parser("critique", help="Run GPT API architecture / plan critique prior to coding")
     p_crit.add_argument("--repo", default=".", help="Workspace directory context")
     p_crit.add_argument("--file", default=None, help="Markdown/text file containing the proposed plan")
     p_crit.add_argument("--prompt", default=None, help="Inline plan text to critique")
-    p_crit.add_argument("--effort", choices=["medium", "high", "xhigh"], default="high")
-    p_crit.add_argument("--confirm-low-quota", action="store_true")
+    p_crit.add_argument("--model", default=None, help="Override GPT model ID (default: gpt-5.6-sol)")
+    p_crit.add_argument("--effort", choices=["low", "medium", "high", "xhigh"], default="high")
     p_crit.set_defaults(func=cmd_critique)
 
     p_cl = sub.add_parser("claude-ui", help="Dispatch distilled frontend/aesthetic task to Claude Opus 5.5 (10%% quota gated)")

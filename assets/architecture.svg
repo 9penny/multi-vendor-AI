@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 840" width="1120" height="840" role="img" aria-labelledby="mvai-title mvai-desc">
   <title id="mvai-title">mvai 跨品牌多模型按需编排架构 (v0.2)</title>
-  <desc id="mvai-desc">展示普通指令直通快车道与显式点名多模型编排：Gemini 4 主力总控、Claude Opus 5.5 视觉锚点、GPT/Codex 只读审计，以及 cpa-quota 水位探针、2轮熔断器、会话门禁与人类最终裁决节点。</desc>
+  <desc id="mvai-desc">展示普通指令直通快车道与显式点名多模型编排：Gemini 4 主力总控、Claude Opus 5.5 视觉锚点、GPT 实现与按需评审，以及 cpa-quota 水位探针、2轮熔断器、会话门禁与人类最终裁决节点。</desc>
 
   <defs>
     <style>
@@ -138,7 +138,7 @@
 
   <!-- ================= HEADER (Left Axis x=40) ================= -->
   <text x="40" y="48" class="f-sans t-24 ink-1">mvai · 跨品牌多模型按需编排架构</text>
-  <text x="40" y="72" class="f-sans t-13 ink-3">预算倒置：Gemini 无限主力总控  ×  Claude Opus 5.5 稀缺视觉锚点  ×  GPT / Codex 只读审计</text>
+  <text x="40" y="72" class="f-sans t-13 ink-3">预算倒置：Gemini 无限主力总控  ×  Claude Opus 5.5 稀缺视觉锚点  ×  GPT 实现与按需评审</text>
 
   <rect x="748" y="28" width="160" height="28" rx="14" class="pill-neutral"/>
   <text x="828" y="46" text-anchor="middle" class="f-sans t-12b ink-1">Strict Opt-In 零打扰</text>
@@ -154,10 +154,10 @@
   <!-- Card 1A: Fast Path (x: 40..536) -->
   <rect x="40" y="126" width="496" height="86" rx="12" class="card-neutral"/>
   <rect x="56" y="140" width="144" height="24" rx="6" class="pill-neutral"/>
-  <text x="128" y="156" text-anchor="middle" class="f-sans t-12b ink-2">默认快车道 (90% 日常)</text>
+  <text x="128" y="156" text-anchor="middle" class="f-sans t-12b ink-2">日常编码</text>
   <text x="212" y="157" class="f-sans t-16 ink-1">普通指令（未点名）</text>
-  <text x="56" y="182" class="f-sans t-13 ink-2">纯 Gemini 单模型直通执行 → <tspan class="t-13b ink-1">直接放行 Commit（零额外延迟）</tspan></text>
-  <text x="56" y="201" class="f-sans t-12 ink-3">不调外部 CLI · 不动 Claude 额度 · 不锁提交门禁</text>
+  <text x="56" y="182" class="f-sans t-13 ink-2">Gemini 调度 GPT 写代码 → <tspan class="t-13b ink-1">直接放行 Commit（零额外延迟）</tspan></text>
+  <text x="56" y="201" class="f-sans t-12 ink-3">Gemini 验收运行结果 · 默认按需启用提交门禁</text>
 
   <!-- Card 1B: Opt-In Path (x: 584..1080) -->
   <rect x="584" y="126" width="496" height="86" rx="12" class="card-optin"/>
@@ -169,7 +169,7 @@
 
   <!-- Fast-path bypass indicator vs Opt-in entry -->
   <path d="M 288 212 L 288 236 L 536 236 L 536 262" class="line-bypass" marker-end="url(#m-slate)"/>
-  <text x="410" y="230" text-anchor="middle" class="f-sans t-12 ink-3">单模型直通快车道</text>
+  <text x="410" y="230" text-anchor="middle" class="f-sans t-12 ink-3">常规开发流程</text>
 
   <path d="M 832 212 L 832 236 L 584 236 L 584 262" class="line-gemini" marker-end="url(#m-gemini)"/>
   <text x="712" y="230" text-anchor="middle" class="f-sans t-12b ink-gemini">按需激活协同编排</text>
@@ -204,9 +204,9 @@
   <text x="424" y="348" class="f-mono t-12b ink-gemini">Main Session + Subagents</text>
   <line x1="424" y1="360" x2="696" y2="360" class="rule-gemini"/>
 
-  <text x="424" y="384" class="f-sans t-13 ink-2">• 全仓探索、上下文提纯与后端实现</text>
+  <text x="424" y="384" class="f-sans t-13 ink-2">• 明确需求与约束，调度 GPT 实现</text>
   <text x="424" y="408" class="f-sans t-13 ink-2">• <tspan class="t-13b ink-gemini">③ Scale 扩写</tspan>：照 <tspan class="f-mono ink-claude">@DESIGN.md</tspan></text>
-  <text x="436" y="428" class="f-sans t-12 ink-3">批量完成其余 80% 页面与接口联调</text>
+  <text x="436" y="428" class="f-sans t-12 ink-3">验收 GPT 的页面实现与接口联调</text>
   <text x="424" y="454" class="f-sans t-13 ink-2">• 过滤 P2 噪音，修复真实 P0 / P1 缺陷</text>
 
   <rect x="424" y="484" width="272" height="42" rx="8" class="subbox-gemini"/>
@@ -216,21 +216,21 @@
   <!-- RIGHT: GPT / Codex (x: 776..1080) -->
   <rect x="776" y="266" width="304" height="276" rx="14" class="card-gpt"/>
   <rect x="792" y="282" width="164" height="24" rx="6" class="pill-gpt"/>
-  <text x="874" y="298" text-anchor="middle" class="f-sans t-12b ink-gpt">Pro 5x + CPA · 只读审计</text>
-  <text x="792" y="328" class="f-sans t-16 ink-1">GPT / Codex · 审计参谋</text>
+  <text x="874" y="298" text-anchor="middle" class="f-sans t-12b ink-gpt">代码实现与评审</text>
+  <text x="792" y="328" class="f-sans t-16 ink-1">GPT / Codex · 实现与评审</text>
   <text x="792" y="348" class="f-mono t-12b ink-gpt">mvai critique | mvai review --staged</text>
   <line x1="792" y1="360" x2="1064" y2="360" class="rule-gpt"/>
 
   <text x="792" y="384" class="f-sans t-13b ink-1">① Critique 写前架构二审</text>
   <text x="792" y="405" class="f-sans t-12 ink-2">挑刺单点故障、并发竞争与过度设计</text>
 
-  <text x="792" y="432" class="f-sans t-13b ink-1">④ Review 只读沙箱把关</text>
-  <text x="792" y="452" class="f-sans t-12 ink-2">自主翻阅上下游调用链，强制 JSON 输出</text>
-  <text x="792" y="470" class="f-sans t-12 ink-3">按改动规模自动升档 medium / high</text>
+  <text x="792" y="432" class="f-sans t-13b ink-1">④ Review 暂存区审查</text>
+  <text x="792" y="452" class="f-sans t-12 ink-2">结合可用索引与 diff，返回结构化意见</text>
+  <text x="792" y="470" class="f-sans t-12 ink-3">默认 high 推理强度</text>
 
   <rect x="792" y="484" width="272" height="42" rx="8" class="subbox-gpt"/>
-  <text x="804" y="502" class="f-sans t-12b ink-gpt">本地 CLI ⇄ api.ur-zon.com 互备</text>
-  <text x="804" y="519" class="f-sans t-12 ink-3">探针断连自动降级本地；双低才问你</text>
+  <text x="804" y="502" class="f-sans t-12b ink-gpt">编码入口：现有 GPT 工具</text>
+  <text x="804" y="519" class="f-sans t-12 ink-3">评审入口：mvai 调用 GPT API</text>
 
   <!-- Handoff Arrows: Gemini <-> Claude (x: 344..408, center=376) -->
   <line x1="406" y1="384" x2="348" y2="384" class="line-claude" marker-end="url(#m-claude)"/>
@@ -291,7 +291,7 @@
 
   <!-- Bottom Margin Bus (y=772 -> 800): Quota -> GPT along outer right margin (x=1098) -->
   <path d="M 160 744 L 160 804 L 1098 804 L 1098 504 L 1082 504" class="line-meter" marker-end="url(#m-slate)"/>
-  <text x="620" y="797" text-anchor="middle" class="f-sans t-12 ink-3">实时额度水位探针（仅约束 Claude 与 GPT 双通道，不限制 Gemini 主控）</text>
+  <text x="620" y="797" text-anchor="middle" class="f-sans t-12 ink-3">实时额度水位探针（Claude 双窗口额度与 GPT API 就绪检查）</text>
 
   <!-- GPT -> ReceiptStore (y=558, drops at x=548 cleanly right of 03 header!) -->
   <path d="M 880 542 L 880 558 L 548 558 L 548 594" class="line-gpt" marker-end="url(#m-gpt)"/>

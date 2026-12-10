@@ -145,12 +145,15 @@ class ReceiptStore:
 
     def load(self, repo_dir: Path) -> dict[str, Any]:
         with self._exclusive_lock():
-            return self._load_unlocked(repo_dir)
+            record = self._load_unlocked(repo_dir)
+            record.pop("pending_tasks", None)
+            return record
 
     def reset_escalation(self, repo_dir: Path) -> None:
         with self._exclusive_lock():
             prev = self._load_unlocked(repo_dir)
             if prev:
+                prev["pending_tasks"] = {}
                 prev["round"] = 0
                 if prev.get("verdict") == "ESCALATE_TO_HUMAN":
                     prev["verdict"] = "RESET"
@@ -163,59 +166,68 @@ class ReceiptStore:
         findings: list[dict[str, Any]],
         max_rounds: int = 2,
         approve_allowed: bool = True,
+        task_id: str | None = None,
+        reset_rounds: bool = False,
     ) -> dict[str, Any]:
         now = int(time.time())
         with self._exclusive_lock():
-            prev = self._load_unlocked(repo_dir)
+            latest = self._load_unlocked(repo_dir)
+            pending = latest.pop("pending_tasks", None)
+            if pending is None:
+                # Before task IDs, only the last repo receipt was persisted.
+                pending = {}
+                if latest.get("round") and latest.get("last_diff_hash"):
+                    legacy_id = latest["last_diff_hash"]
+                    pending[legacy_id] = {**latest, "task_id": legacy_id}
 
-            # Sticky escalation: if the EXACT SAME diff already hit ESCALATE_TO_HUMAN, do not let random re-sampling clear it
-            if (
-                prev.get("verdict") == "ESCALATE_TO_HUMAN"
-                and diff_hash
-                and prev.get("last_diff_hash") == diff_hash
-            ):
-                return prev
+            pending = {
+                key: receipt for key, receipt in pending.items()
+                if receipt["verdict"] == "ESCALATE_TO_HUMAN" or now - receipt["updated_at"] <= 7200
+            }
+            # An identical snapshot cannot clear escalation by changing task ID.
+            for receipt in pending.values():
+                if receipt["verdict"] == "ESCALATE_TO_HUMAN" and receipt["last_diff_hash"] == diff_hash:
+                    if reset_rounds and (not task_id or task_id == receipt["task_id"]):
+                        task_id = receipt["task_id"]
+                        break
+                    self._atomic_write_json(self._path_for_repo(repo_dir), {**receipt, "pending_tasks": pending})
+                    return receipt
 
+            task_id = task_id or diff_hash
+            previous = pending.get(task_id, {})
             blocking = [f for f in findings if str(f.get("severity") or "").upper() in ("P0", "P1")]
             nits = [f for f in findings if str(f.get("severity") or "").upper() == "P2"]
 
-            if not blocking:
-                if not approve_allowed or not diff_hash:
-                    verdict = "INCOMPLETE_TRUNCATED_DIFF"
-                    approved_hash: str | None = None
-                else:
-                    verdict = "PASS_WITH_NITS" if nits else "PASS"
-                    approved_hash = diff_hash
-                record = {
-                    "repo": str(repo_dir.resolve()),
-                    "verdict": verdict,
-                    "round": 0,
-                    "last_diff_hash": diff_hash,
-                    "approved_diff_hash": approved_hash,
-                    "blocking_count": 0,
-                    "nit_count": len(nits),
-                    "updated_at": now,
-                }
-                self._atomic_write_json(self._path_for_repo(repo_dir), record)
-                return record
+            current_round = 0
+            approved_hash = None
+            if blocking:
+                prev_round = previous.get("round", 0)
+                if reset_rounds or now - previous.get("updated_at", 0) > 7200:
+                    prev_round = 0
+                current_round = prev_round + 1
+                verdict = "ESCALATE_TO_HUMAN" if current_round >= max_rounds else "BLOCK"
+            elif not approve_allowed or not diff_hash:
+                verdict = "INCOMPLETE_TRUNCATED_DIFF"
+            else:
+                verdict = "PASS_WITH_NITS" if nits else "PASS"
+                approved_hash = diff_hash
 
-            prev_round = int(prev.get("round") or 0)
-            if now - int(prev.get("updated_at") or 0) > 7200:
-                prev_round = 0
-            current_round = prev_round + 1
-
-            verdict = "ESCALATE_TO_HUMAN" if current_round >= max_rounds else "BLOCK"
             record = {
                 "repo": str(repo_dir.resolve()),
+                "task_id": task_id,
                 "verdict": verdict,
                 "round": current_round,
                 "last_diff_hash": diff_hash,
-                "approved_diff_hash": None,
+                "approved_diff_hash": approved_hash,
                 "blocking_count": len(blocking),
                 "nit_count": len(nits),
                 "updated_at": now,
             }
-            self._atomic_write_json(self._path_for_repo(repo_dir), record)
+            if blocking:
+                pending[task_id] = record
+            elif approved_hash or reset_rounds:
+                pending.pop(task_id, None)
+            self._atomic_write_json(self._path_for_repo(repo_dir), {**record, "pending_tasks": pending})
             return record
 
     def has_valid_receipt(self, repo_dir: Path, diff_hash: str) -> bool:

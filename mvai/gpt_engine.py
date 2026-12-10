@@ -433,6 +433,8 @@ def run_gpt_review(
     extra_focus: str = "",
     api_key: str | None = None,
     model: str | None = None,
+    task_id: str | None = None,
+    reset_rounds: bool = False,
 ) -> dict[str, Any]:
     profile = profile_git_diff(repo_dir, base_ref=base_ref, staged_only=staged_only)
     if profile.total_files == 0:
@@ -480,12 +482,15 @@ def run_gpt_review(
         diff_hash=profile.diff_hash,
         findings=findings,
         approve_allowed=can_approve,
+        task_id=task_id,
+        reset_rounds=reset_rounds,
     )
 
     return {
         "status": "OK",
         "verdict": receipt["verdict"],
         "round": receipt["round"],
+        "task_id": receipt["task_id"],
         "model": chosen_model,
         "effort": effort,
         "channel_used": "wenvel-api",

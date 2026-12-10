@@ -190,8 +190,6 @@ def cmd_status(args: argparse.Namespace) -> int:
 def cmd_review(args: argparse.Namespace) -> int:
     repo_dir = Path(args.repo).resolve()
     store = ReceiptStore(get_cache_dir())
-    if args.reset_rounds:
-        store.reset_escalation(repo_dir)
     res = run_gpt_review(
         repo_dir=repo_dir,
         store=store,
@@ -200,6 +198,8 @@ def cmd_review(args: argparse.Namespace) -> int:
         requested_effort=args.effort,
         escalate=args.escalate,
         extra_focus=args.focus or "",
+        task_id=args.task,
+        reset_rounds=args.reset_rounds,
         model=args.model,
     )
     _print_json(res)
@@ -307,6 +307,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_rev.add_argument("--model", default=None, help="Override GPT model ID (default: gpt-5.6-sol)")
     p_rev.add_argument("--effort", choices=["auto", "low", "medium", "high", "xhigh"], default="high")
     p_rev.add_argument("--escalate", action="store_true", help="Force high reasoning effort")
+    p_rev.add_argument("--task", help="Review task ID. Reuse the ID returned by a blocked review after editing.")
     p_rev.add_argument("--reset-rounds", action="store_true", help="Reset prior sticky escalation state after human approval")
     p_rev.add_argument("--focus", default="", help="Extra domain focus instructions for the auditor")
     p_rev.set_defaults(func=cmd_review)

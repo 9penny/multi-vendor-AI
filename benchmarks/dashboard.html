@@ -1,0 +1,737 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width,initial-scale=1"
+  />
+  <meta name="theme-color" content="#101723" /><title>模型竞技场 · MVAI</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #101723;
+      --panel: #151f2d;
+      --line: #2c394b;
+      --text: #edf2f7;
+      --muted: #a2afc0;
+      --green: #88ecc1;
+      --gold: #ffce79;
+      --red: #f89092;
+      --blue: #8abdf7;
+      --mono: "IBM Plex Mono", ui-monospace, Consolas, monospace;
+    }
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: Inter, "Noto Sans SC", "Microsoft YaHei", sans-serif;
+    }
+    main,
+    nav {
+      max-width: 1260px;
+      margin: auto;
+      padding: 0 32px;
+    }
+    header {
+      border-bottom: 1px solid var(--line);
+    }
+    nav {
+      height: 61px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    strong.brand {
+      font: 800 22px var(--mono);
+      letter-spacing: -1px;
+    }
+    .brand i {
+      display: inline-block;
+      background: var(--green);
+      width: 12px;
+      height: 15px;
+      transform: skew(-18deg);
+      margin-right: 9px;
+    }
+    .sub,
+    .mono {
+      font-family: var(--mono);
+    }
+    .sub,
+    small,
+    .muted {
+      color: var(--muted);
+    }
+    .sub {
+      font-size: 12px;
+    }
+    .live {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font: 600 12px var(--mono);
+      color: var(--green);
+    }
+    .live:before {
+      content: "";
+      width: 8px;
+      height: 8px;
+      border-radius: 100%;
+      background: currentColor;
+    }
+    .stale {
+      color: var(--gold);
+    }
+    .hero {
+      padding: 30px 0 20px;
+      display: flex;
+      justify-content: space-between;
+      align-items: end;
+      gap: 22px;
+    }
+    .hero h1 {
+      font-size: clamp(32px, 5vw, 55px);
+      line-height: 1.1;
+      letter-spacing: -0.07em;
+      margin: 0;
+    }
+    .hero p {
+      color: var(--muted);
+      margin: 11px 0 0;
+      font-size: 14px;
+    }
+    .counts {
+      display: flex;
+      gap: 28px;
+    }
+    .metric span {
+      display: block;
+      color: var(--muted);
+      font-size: 12px;
+    }
+    .metric b {
+      display: block;
+      font: 600 28px var(--mono);
+      margin-top: 4px;
+    }
+    .track {
+      display: flex;
+      gap: 2px;
+      height: 9px;
+      margin: 8px 0 24px;
+    }
+    .track i {
+      flex: 1;
+      background: #283446;
+      transform: skew(-15deg);
+    }
+    .track i.on {
+      background: var(--green);
+    }
+    .layout {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 300px;
+      gap: 18px;
+    }
+    .panel {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      overflow: hidden;
+    }
+    .heading {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 17px 19px;
+      border-bottom: 1px solid var(--line);
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    h2 {
+      font-size: 17px;
+      margin: 0;
+      letter-spacing: 0.01em;
+    }
+    .switch {
+      display: flex;
+      background: #101925;
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      padding: 3px;
+      gap: 2px;
+    }
+    button {
+      font: inherit;
+      color: inherit;
+    }
+    .switch button {
+      border: 0;
+      border-radius: 4px;
+      padding: 5px 9px;
+      background: transparent;
+      color: var(--muted);
+      cursor: pointer;
+      font-size: 12px;
+    }
+    .switch button[aria-pressed="true"] {
+      background: #354557;
+      color: white;
+    }
+    .table {
+      overflow-x: auto;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font: 13px var(--mono);
+      white-space: nowrap;
+    }
+    th,
+    td {
+      text-align: right;
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--line);
+    }
+    th {
+      font: 500 11px sans-serif;
+      color: var(--muted);
+      height: 36px;
+    }
+    th:first-child,
+    td:first-child,
+    th:nth-child(2),
+    td:nth-child(2) {
+      text-align: left;
+    }
+    td:first-child {
+      color: var(--muted);
+      width: 28px;
+    }
+    tbody tr {
+      cursor: pointer;
+    }
+    tbody tr:hover,
+    tbody tr:focus-visible {
+      background: #202e40;
+    }
+    tr.selected {
+      background: #20333b;
+    }
+    tbody tr:last-child td {
+      border-bottom: 0;
+    }
+    .name {
+      font-weight: 700;
+      font-size: 14px;
+    }
+    .slots {
+      display: inline-flex;
+      gap: 3px;
+    }
+    .slot {
+      width: 11px;
+      height: 15px;
+      border-radius: 2px;
+      background: #2b3949;
+      display: inline-block;
+    }
+    .s-first {
+      background: var(--green);
+    }
+    .s-repaired {
+      background: var(--blue);
+    }
+    .s-fail {
+      background: var(--red);
+    }
+    .s-retry {
+      background: repeating-linear-gradient(
+        130deg,
+        #b58b4b 0 2px,
+        #433b30 2px 5px
+      );
+    }
+    .s-active {
+      background: #5b6b82;
+    }
+    .legend {
+      display: flex;
+      gap: 11px;
+      flex-wrap: wrap;
+      padding: 12px 16px;
+      color: var(--muted);
+      border-top: 1px solid var(--line);
+      font-size: 11px;
+    }
+    .legend i {
+      height: 9px;
+      width: 9px;
+      margin-right: 4px;
+    }
+    .side {
+      padding: 17px;
+    }
+    .side h3 {
+      font: 700 22px var(--mono);
+      letter-spacing: -1px;
+      margin: 0 0 13px;
+    }
+    .case {
+      padding: 9px 0;
+      border-top: 1px solid var(--line);
+    }
+    .case div {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .case b {
+      font-size: 13px;
+      font-weight: 550;
+    }
+    .case small {
+      font: 11px var(--mono);
+      display: block;
+      margin-top: 4px;
+    }
+    .status {
+      font-size: 11px;
+      white-space: nowrap;
+      color: var(--muted);
+    }
+    .first {
+      color: var(--green);
+    }
+    .repaired {
+      color: var(--blue);
+    }
+    .fail {
+      color: var(--red);
+    }
+    .retry {
+      color: var(--gold);
+    }
+    .feed {
+      margin-top: 18px;
+    }
+    .events {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+    }
+    .event {
+      padding: 13px 16px;
+      font-size: 13px;
+      border-bottom: 1px solid var(--line);
+    }
+    .event time {
+      font: 11px var(--mono);
+      color: var(--muted);
+    }
+    footer {
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.65;
+      margin: 16px 0 32px;
+    }
+    button:focus-visible,
+    tr:focus-visible {
+      outline: 2px solid var(--gold);
+      outline-offset: -2px;
+    }
+    @media (max-width: 850px) {
+      .layout {
+        grid-template-columns: 1fr;
+      }
+      .side .cases {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 0 18px;
+      }
+      .hero {
+        align-items: start;
+      }
+      .metric b {
+        font-size: 23px;
+      }
+      .counts {
+        gap: 15px;
+      }
+      .events {
+        grid-template-columns: repeat(2, 1fr);
+      }
+    }
+    @media (max-width: 600px) {
+      main,
+      nav {
+        padding: 0 12px;
+      }
+      .hero {
+        display: block;
+        padding-top: 23px;
+      }
+      .counts {
+        margin: 17px 0 5px;
+        justify-content: space-between;
+      }
+      .heading {
+        padding: 12px;
+      }
+      .slotscol {
+        display: none;
+      }
+      th,
+      td {
+        padding: 9px 6px;
+      }
+      .name {
+        font-size: 12px;
+      }
+      .side .cases {
+        display: block;
+      }
+      .events {
+        grid-template-columns: 1fr;
+      }
+      .event:nth-child(n + 5) {
+        display: none;
+      }
+      .legend {
+        gap: 8px;
+      }
+      nav {
+        height: 48px;
+      }
+    }
+  </style>
+  <header>
+    <nav>
+      <div>
+        <strong class="brand"><i></i>MVAI</strong>
+        <span class="sub">/ BENCHMARKS</span>
+      </div>
+      <span class="live" id="live" role="status">连接中</span>
+    </nav>
+  </header>
+  <main>
+    <section class="hero">
+      <div>
+        <h1>模型竞技场</h1>
+        <p>SWE-bench Lite · GPT 编码实战</p>
+      </div>
+      <div class="counts">
+        <div class="metric">
+          <span>已出终局 / 场次</span><b id="complete">—</b>
+        </div>
+        <div class="metric"><span>首轮通过</span><b id="passes">—</b></div>
+        <div class="metric"><span>累计 token</span><b id="tokens">—</b></div>
+      </div>
+    </section>
+    <div class="track" id="track" aria-hidden="true"></div>
+    <section
+      id="decision"
+      hidden
+      class="panel"
+      style="margin: 0 0 18px; padding: 16px 19px"
+    >
+      <h2>本次选型</h2>
+      <p id="recommendation"></p>
+      <a style="color: var(--green)" href="/report.md">完整报告</a> ·
+      <a style="color: var(--green)" href="/trials.csv" download
+        >逐场数据 CSV</a
+      >
+    </section>
+    <div class="layout">
+      <section class="panel">
+        <div class="heading">
+          <h2>实时排名</h2>
+          <div class="switch" aria-label="赛制">
+            <button data-mode="all" aria-pressed="true">总榜</button
+            ><button data-mode="JSON" aria-pressed="false">JSON 指令</button
+            ><button data-mode="tools" aria-pressed="false">原生工具</button
+            ><button data-mode="finals" aria-pressed="false">决胜组</button>
+          </div>
+        </div>
+        <div class="table">
+          <table>
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>模型</th>
+                <th>通过 / 场次</th>
+                <th>首过</th>
+                <th class="slotscol">逐题战绩</th>
+                <th>首轮中位耗时</th>
+              </tr>
+            </thead>
+            <tbody id="board"></tbody>
+          </table>
+        </div>
+        <div id="legend" class="legend"></div>
+      </section>
+      <aside class="panel">
+        <div class="heading"><h2>选手详情</h2></div>
+        <div class="side" id="side"></div>
+      </aside>
+    </div>
+    <section class="panel feed">
+      <div class="heading">
+        <h2>最近交付</h2>
+        <small id="stamp"></small>
+      </div>
+      <div id="events" class="events"></div>
+    </section>
+    <footer>
+      <span id="checked"></span
+      >排名按累计通过数、首轮通过数排序，同分并列。两种接口共用两道题。决胜组使用两道预留题，单独计分。耗时与
+      token 在每轮提交后更新，包含检测到的 API 重试。
+    </footer>
+  </main>
+  <script>
+    const $ = (id) => document.getElementById(id),
+      labels = {
+        first: "首轮通过",
+        repaired: "返工通过",
+        fail: "两轮未过",
+        retry: "待返工验收",
+        active: "工作区已就绪",
+        waiting: "未开始",
+        grading: "待评分",
+      };
+    let mode = "all",
+      selected = "",
+      state = null;
+    const human = (n) =>
+        n >= 1e6
+          ? (n / 1e6).toFixed(2) + "M"
+          : n >= 1e3
+            ? (n / 1e3).toFixed(1) + "k"
+            : String(n),
+      sec = (n) => (n == null ? "—" : Math.round(n) + "s");
+    function status(c) {
+      if (c.attempts[0]?.passed === true) return "first";
+      const a = c.attempts.at(-1);
+      if (!a) return c.started ? "active" : "waiting";
+      if (!a.graded) return "grading";
+      return a.passed
+        ? a.round === 1
+          ? "first"
+          : "repaired"
+        : a.round === 1
+          ? "retry"
+          : "fail";
+    }
+    function slot(c) {
+      let s = status(c);
+      return (
+        '<i class="slot s-' +
+        s +
+        '" title="' +
+        state.tasks[c.task] +
+        " · " +
+        labels[s] +
+        '"></i>'
+      );
+    }
+    function median(a) {
+      a = a.slice().sort((x, y) => x - y);
+      let n = a.length;
+      return n ? (a[(n - 1) >> 1] + a[n >> 1]) / 2 : null;
+    }
+    function draw() {
+      if (!state) return;
+      const cs = state.contests.filter((c) =>
+          mode === "all" ? c.group !== "finals" : c.group === mode,
+        ),
+        groups = state.models
+          .map((m) => {
+            let cells = cs.filter((c) => c.model === m),
+              ss = cells.map(status);
+            return {
+              m,
+              cells,
+              first: ss.filter((s) => s === "first").length,
+              win: ss.filter((s) => ["first", "repaired"].includes(s)).length,
+              med: median(
+                cells
+                  .filter((c) => c.attempts.length)
+                  .map((c) => c.attempts[0].seconds),
+              ),
+            };
+          })
+          .filter((g) => g.cells.length)
+          .sort(
+            (a, b) =>
+              b.win - a.win || b.first - a.first || a.m.localeCompare(b.m),
+          );
+      if (!groups.some((g) => g.m === selected)) selected = groups[0].m;
+      let finished = cs.filter((c) =>
+          ["first", "repaired", "fail"].includes(status(c)),
+        ).length,
+        all = cs.flatMap((c) => c.attempts.map((a) => ({ ...a, c })));
+      $("checked").textContent =
+        "已完成官方镜像复核 " +
+        all.filter((a) => a.image && a.patch).length +
+        " 份补丁。";
+      $("complete").textContent = finished + " / " + cs.length;
+      $("passes").textContent = groups.reduce((n, g) => n + g.first, 0);
+      $("tokens").textContent = human(all.reduce((n, a) => n + a.tokens, 0));
+      $("track").innerHTML = cs
+        .map((_, i) => '<i class="' + (i < finished ? "on" : "") + '"></i>')
+        .join("");
+      let rank = 0,
+        rows = groups
+          .map((g, i) => {
+            if (
+              !i ||
+              g.win !== groups[i - 1].win ||
+              g.first !== groups[i - 1].first
+            )
+              rank = i + 1;
+            return (
+              '<tr tabindex="0" data-model="' +
+              g.m +
+              '" class="' +
+              (g.m === selected ? "selected" : "") +
+              '"><td>' +
+              rank +
+              '</td><td class="name">' +
+              g.m +
+              "</td><td>" +
+              g.win +
+              " / " +
+              g.cells.length +
+              "</td><td>" +
+              g.first +
+              '</td><td class="slotscol"><span class="slots">' +
+              g.cells.map(slot).join("") +
+              "</span></td><td>" +
+              sec(g.med) +
+              "</td></tr>"
+            );
+          })
+          .join("");
+      if ($("board").innerHTML !== rows) $("board").innerHTML = rows;
+      const g = groups.find((x) => x.m === selected),
+        a = g.cells.flatMap((c) => c.attempts);
+      $("side").innerHTML =
+        "<h3>" +
+        g.m +
+        '</h3><p class="muted mono">' +
+        human(a.reduce((v, x) => v + x.tokens, 0)) +
+        " token · " +
+        a.reduce((v, x) => v + x.calls, 0) +
+        ' 次响应</p><div class="cases">' +
+        g.cells
+          .map((c) => {
+            let s = status(c);
+            return (
+              '<div class="case"><div><b>' +
+              state.tasks[c.task] +
+              '</b><span class="status ' +
+              s +
+              '">' +
+              labels[s] +
+              "</span></div><small>" +
+              (c.group === "JSON" ? "JSON" : "原生工具") +
+              " · #" +
+              c.task.split("-").pop() +
+              " · " +
+              (c.attempts.length
+                ? sec(c.attempts.reduce((v, x) => v + x.seconds, 0))
+                : "—") +
+              "</small></div>"
+            );
+          })
+          .join("") +
+        "</div>";
+      $("legend").innerHTML = [
+        "first",
+        "repaired",
+        "fail",
+        "retry",
+        "active",
+        "waiting",
+      ]
+        .map(
+          (k) =>
+            '<span><i class="slot s-' + k + '"></i>' + labels[k] + "</span>",
+        )
+        .join("");
+      $("events").innerHTML = all
+        .sort((a, b) => b.time - a.time)
+        .slice(0, 6)
+        .map(
+          (a) =>
+            '<div class="event"><time>' +
+            new Date(a.time * 1000).toLocaleTimeString("zh-CN", {
+              hour12: false,
+            }) +
+            " · " +
+            (a.c.group === "JSON" ? "JSON" : "原生工具") +
+            " · #" +
+            a.c.task.split("-").pop() +
+            '</time><div><b class="mono">' +
+            a.c.model +
+            '</b> <span class="' +
+            (a.passed ? "first" : a.graded ? "retry" : "") +
+            '">' +
+            (a.round === 1 ? "首轮" : "返工") +
+            (a.passed ? "通过" : a.graded ? "未过" : "待评分") +
+            "</span></div></div>",
+        )
+        .join("");
+    }
+    document.querySelector(".switch").addEventListener("click", (e) => {
+      if (!e.target.dataset.mode) return;
+      mode = e.target.dataset.mode;
+      document
+        .querySelectorAll(".switch button")
+        .forEach((b) =>
+          b.setAttribute("aria-pressed", b.dataset.mode === mode),
+        );
+      draw();
+    });
+    function pick(e) {
+      const row = e.target.closest("tr[data-model]");
+      if (row) {
+        selected = row.dataset.model;
+        draw();
+      }
+    }
+    $("board").onclick = pick;
+    $("board").onkeydown = (e) => {
+      if (["Enter", " "].includes(e.key)) {
+        e.preventDefault();
+        pick(e);
+      }
+    };
+    async function update() {
+      try {
+        const r = await fetch("/api/scoreboard", { cache: "no-store" });
+        if (!r.ok) throw Error();
+        state = await r.json();
+        $("decision").hidden = !state.decision;
+        $("recommendation").textContent = state.decision || "";
+        draw();
+        $("live").className = "live";
+        $("live").textContent = state.complete
+          ? state.verified
+            ? "已完赛"
+            : "官方复核中"
+          : "LIVE · 评测中";
+        $("stamp").textContent =
+          "同步于 " + new Date().toLocaleTimeString("zh-CN", { hour12: false });
+      } catch {
+        $("live").className = "live stale";
+        $("live").textContent = "连接中断 · 正在重试";
+      } finally {
+        setTimeout(update, 3000);
+      }
+    }
+    update();
+  </script>
+</html>

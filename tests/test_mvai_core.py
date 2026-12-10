@@ -411,6 +411,7 @@ class EscalationAndReceiptTests(unittest.TestCase):
             r2 = store.record_review(
                 repo,
                 diff_hash="diff-b",
+                task_id=r1["task_id"],
                 findings=[{"severity": "P1", "file": "a.py", "line": 12, "title": "Still tricky", "detail": "x", "fix_hint": "y"}],
             )
             self.assertEqual(r2["verdict"], "ESCALATE_TO_HUMAN")
@@ -427,6 +428,42 @@ class EscalationAndReceiptTests(unittest.TestCase):
             self.assertEqual(r_pass["verdict"], "PASS_WITH_NITS")
             self.assertEqual(r_pass["round"], 0)
             self.assertTrue(store.has_valid_receipt(repo, "diff-c"))
+
+    def test_unrelated_reviews_start_at_round_one(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = ReceiptStore(Path(tmp))
+            repo = Path(tmp) / "repo"
+            first = store.record_review(repo, "a", [{"severity": "P1"}])
+            other = store.record_review(repo, "b", [{"severity": "P1"}])
+            self.assertEqual(other["verdict"], "BLOCK")
+            self.assertEqual(other["round"], 1)
+
+            retry = store.record_review(repo, "a2", [{"severity": "P1"}], task_id=first["task_id"])
+            self.assertEqual(retry["verdict"], "ESCALATE_TO_HUMAN")
+            store.record_review(repo, "b2", [], task_id=other["task_id"])
+            self.assertTrue(store.has_valid_receipt(repo, "b2"))
+            self.assertFalse(store.has_valid_receipt(repo, "b3"))
+            self.assertEqual(store.record_review(repo, "a2", [])["verdict"], "ESCALATE_TO_HUMAN")
+            self.assertFalse(store.has_valid_receipt(repo, "a2"))
+
+    def test_legacy_escalation_survives_new_task_until_targeted_reset(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            store = ReceiptStore(Path(tmp))
+            finding = [{"severity": "P1"}]
+            legacy = store.record_review(repo, "old", finding, max_rounds=1)
+            del legacy["task_id"]
+            store._path_for_repo(repo).write_text(json.dumps(legacy), encoding="utf-8")
+
+            current = store.record_review(repo, "new", finding, task_id="feature")
+            self.assertEqual(current["round"], 1)
+            self.assertEqual(store.record_review(repo, "old", [])["verdict"], "ESCALATE_TO_HUMAN")
+            self.assertEqual(store.record_review(repo, "old", [], reset_rounds=True)["verdict"], "PASS")
+            self.assertTrue(store.has_valid_receipt(repo, "old"))
+            self.assertEqual(store.record_review(repo, "fix", finding, task_id="feature")["round"], 2)
+            store.reset_escalation(repo)
+            self.assertEqual(store.record_review(repo, "fix", finding, task_id="feature")["round"], 1)
+
 
 
 class HookGateTests(unittest.TestCase):
@@ -837,6 +874,7 @@ class ClaudeBridgeAndGptFailoverTests(unittest.TestCase):
                 clear=False,
             ), patch("mvai.gpt_engine._invoke_gpt_api_structured", side_effect=fake_api):
                 out = run_gpt_review(repo_dir=root, store=store, api_key="sk-fake")
+            self.assertEqual(out["task_id"], profile_git_diff(root).diff_hash)
             self.assertEqual(out["channel_used"], "wenvel-api")
             self.assertEqual(out["api_base"], "https://api.wenvel.com/v1")
             self.assertEqual(out["model"], "gpt-5.6-sol")

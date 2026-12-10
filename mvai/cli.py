@@ -11,6 +11,7 @@ from typing import Any
 
 from mvai.claude_bridge import dispatch_claude_ui
 from mvai.config import (
+    DEFAULT_CODING_MODEL,
     get_cache_dir,
     get_claude_model,
     get_config_dir,
@@ -23,6 +24,7 @@ from mvai.config import (
     resolve_agy_bin,
     resolve_aoci_bin,
     resolve_codegraph_bin,
+    resolve_codex_bin,
 )
 from mvai.gpt_engine import run_gpt_critique, run_gpt_review
 from mvai.hook_gate import evaluate_pre_tool_use
@@ -98,6 +100,8 @@ def cmd_doctor(_args: argparse.Namespace) -> int:
         "local_agy_quota_ok": local_ag is not None,
         "antigravity_quota_source": ag_source,
         "gpt_api_base": get_gpt_api_base(),
+        "gpt_coding_model": DEFAULT_CODING_MODEL,
+        "gpt_coding_effort": "high",
         "gpt_default_model": get_gpt_model(),
         "gpt_default_effort": get_gpt_reasoning_effort(),
         "gpt_api_key_present": has_gpt_key,
@@ -210,6 +214,36 @@ def cmd_review(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_code(args: argparse.Namespace) -> int:
+    repo = Path(args.repo).resolve()
+    if not repo.is_dir():
+        print(f"mvai code: workspace directory does not exist: {repo}", file=sys.stderr)
+        return 1
+    key = load_gpt_api_key()
+    if not key:
+        print("mvai code: configure gpt_api.key or MVAI_GPT_API_KEY", file=sys.stderr)
+        return 1
+    codex = resolve_codex_bin(exclude_root=repo)
+    if not codex:
+        print("mvai code: install Codex CLI or set MVAI_CODEX_BIN to its absolute path", file=sys.stderr)
+        return 1
+    argv = [
+        codex, "exec", "--cd", str(repo), "--sandbox", "workspace-write", "--model", args.model,
+        "-c", f'model_reasoning_effort="{args.effort}"',
+        "-c", 'model_provider="mvai"',
+        "-c", 'model_providers.mvai.name="MVAI"',
+        "-c", 'model_providers.mvai.env_key="MVAI_GPT_API_KEY"',
+        "-c", 'model_providers.mvai.wire_api="responses"',
+        "-c", "model_providers.mvai.base_url=" + json.dumps(get_gpt_api_base()),
+        "-",
+    ]
+    try:
+        os.execve(codex, argv, {**os.environ, "MVAI_GPT_API_KEY": key})
+    except OSError as exc:
+        print(f"mvai code: could not start Codex CLI: {exc}", file=sys.stderr)
+        return 1
+
+
 def cmd_critique(args: argparse.Namespace) -> int:
     repo_dir = Path(args.repo).resolve()
     if args.file:
@@ -299,6 +333,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_quota = sub.add_parser("quota", help="Query real-time quota status and 10%% gate decisions")
     p_quota.set_defaults(func=cmd_quota)
+
+    p_code = sub.add_parser("code", help="Implement a coding task from stdin using Codex CLI and the GPT API")
+    p_code.add_argument("--repo", default=".", help="Target Git workspace (default: current directory)")
+    p_code.add_argument("--model", default=DEFAULT_CODING_MODEL, help="Coding model (default: %(default)s)")
+    p_code.add_argument("--effort", choices=["low", "medium", "high"], default="high")
+    p_code.set_defaults(func=cmd_code)
 
     p_rev = sub.add_parser("review", help="Run adversarial GPT API code review with 2-round circuit breaker")
     p_rev.add_argument("--repo", default=".", help="Target Git repository root (default: current directory)")

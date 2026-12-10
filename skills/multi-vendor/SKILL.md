@@ -9,7 +9,7 @@ description: >-
 
 # Multi-Vendor AI Orchestration (`mvai`)
 
-> **Activation Boundary (Strict Opt-In)**: Gemini can dispatch the usual GPT coding tool and verify its work without activating this skill. Only invoke `mvai` subcommands for the specific vendor(s) requested—or run `mvai arm` at the start of a full multi-vendor task so the pre-commit review receipt gate is armed for this conversation.
+> **Activation Boundary (Strict Opt-In)**: Gemini can dispatch routine coding through `mvai code` and verify its work without activating this skill. Invoke extra vendor and review subcommands for the specific vendor(s) requested—or run `mvai arm` at the start of a full multi-vendor task so the pre-commit review receipt gate is armed for this conversation.
 
 Coordinate three model families according to capability and quota economics (**Gemini abundant > GPT/Codex sufficient > Claude Opus 5.5 scarce**):
 
@@ -17,7 +17,8 @@ Coordinate three model families according to capability and quota economics (**G
 | :--- | :--- | :--- | :--- |
 | **Gemini (Main Session)** | Own requirements, delegate implementation to GPT, and verify the result | Current session + `invoke_subagent` (`pro`/`flash`) | Default workhorse |
 | **Claude Opus 5.5** | Frontend Design Director (`DESIGN.md` + hero exemplar) & bespoke UI component specialist | `mvai claude-ui` (or `/swarm` pinned worker on huge greenfield frontends) | Silent when both `5h > 10%` & `weekly > 10%`; **stop and ask Joey** if exit `20` (`<= 10%`) |
-| **GPT (`gpt-5.6-sol`)** | Implement via the existing GPT coding tool (e.g. Codex CLI via `bin/codex-linux`); provide plan or diff reviews on request | `mvai critique` / `mvai review` (`https://api.wenvel.com/v1`, `reasoning_effort=high`) | Direct API channel (requires `~/.config/mvai/gpt_api.key` or `MVAI_GPT_API_KEY`) |
+| **GPT coding worker (`gpt-6-astra`)** | Implement and test Gemini's task | `mvai code --repo /abs/repo < task.md` (Codex CLI, high effort) | MVAI GPT API key |
+| **GPT reviewer (`gpt-5.6-sol`)** | Critique plans and review diffs on request | `mvai critique` / `mvai review` (high effort) | MVAI GPT API key |
 
 Give GPT the expected behavior, constraints, and acceptance check. Request a detailed plan when there is a design tradeoff. Gemini verifies the result against the original request using a regression test, real CLI output, or a screenshot.
 

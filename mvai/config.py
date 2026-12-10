@@ -4,6 +4,9 @@ import os
 from pathlib import Path
 
 
+DEFAULT_CODING_MODEL = "gpt-6-astra"
+
+
 def get_config_dir() -> Path:
     return Path(os.getenv("MVAI_CONFIG_DIR", str(Path.home() / ".config/mvai")))
 
@@ -171,3 +174,7 @@ def resolve_aoci_bin(exclude_root: Path | None = None) -> str | None:
 
 def resolve_agy_bin(exclude_root: Path | None = None) -> str | None:
     return _resolve_local_tool_bin("agy", "MVAI_AGY_BIN", exclude_root=exclude_root)
+
+
+def resolve_codex_bin(exclude_root: Path | None = None) -> str | None:
+    return _resolve_local_tool_bin("codex", "MVAI_CODEX_BIN", exclude_root=exclude_root)

@@ -17,8 +17,9 @@ Coordinate three model families according to capability and quota economics (**G
 | :--- | :--- | :--- | :--- |
 | **Gemini (Main Session)** | Own requirements, delegate implementation to GPT, and verify the result | Current session + `invoke_subagent` (`pro`/`flash`) | Default workhorse |
 | **Claude Opus 5.5** | Frontend Design Director (`DESIGN.md` + hero exemplar) & bespoke UI component specialist | `mvai claude-ui` (or `/swarm` pinned worker on huge greenfield frontends) | Silent when both `5h > 10%` & `weekly > 10%`; **stop and ask Joey** if exit `20` (`<= 10%`) |
-| **GPT coding worker (`gpt-6-astra`)** | Implement and test Gemini's task | `mvai code --repo /abs/repo < task.md` (Codex CLI, high effort) | MVAI GPT API key |
-| **GPT reviewer (`gpt-5.6-sol`)** | Critique plans and review diffs on request | `mvai critique` / `mvai review` (high effort) | MVAI GPT API key |
+| **GPT coding worker (`gpt-6.3-astra`)** | Implement and test Gemini's task | `mvai code --repo /abs/repo < task.md` (Codex CLI, high effort) | MVAI GPT API key |
+| **GPT code reviewer (`gpt-6.3-astra`)** | Review code diffs | `mvai review` (high effort) | MVAI GPT API key |
+| **GPT plan reviewer (`gpt-6.3-astra`)** | Critique proposed designs | `mvai critique` (high effort) | MVAI GPT API key |
 
 Give GPT the expected behavior, constraints, and acceptance check. Request a detailed plan when there is a design tradeoff. Gemini verifies the result against the original request using a regression test, real CLI output, or a screenshot.
 
@@ -61,7 +62,7 @@ When independent review is requested, choose a different model family from the i
   mvai review --staged --repo /abs/repo
   git commit -m "..."
   ```
-  *(Uses `https://api.wenvel.com/v1` with model `gpt-5.6-sol` and default `reasoning_effort=high`; overridable via `--model` / `--effort` or `MVAI_GPT_MODEL` / `MVAI_GPT_REASONING_EFFORT`.)*
+  *(Uses `https://api.wenvel.com/v1` with model `gpt-6.3-astra` and default `reasoning_effort=high`; overridable via `--model` / `--effort` or `MVAI_GPT_MODEL` / `MVAI_GPT_REASONING_EFFORT`.)*
 - **Remediation & 2-Round Circuit Breaker**:
   - `PASS` / `PASS_WITH_NITS`: Receipt is automatically stamped for the current diff (`P2` nits are optional; do not churn unnecessarily).
   - `BLOCK` (exit `2`): Fix genuine `P0`/`P1` defects, re-run tests, stage the fix, and run `mvai review --staged --task <task_id>` with the ID returned by the first review. Start unrelated work with a fresh task.

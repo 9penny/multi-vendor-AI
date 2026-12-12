@@ -20,7 +20,7 @@ class CodingDispatchTests(unittest.TestCase):
                 "MVAI_GPT_API_KEY": "test-only-key",
                 "MVAI_GPT_API_BASE": "https://example.invalid/v1",
             }), patch("os.execve", side_effect=SystemExit(0)) as launch:
-                for options, model in [([], "gpt-6-astra"), (["--model", "gpt-6.1-sol"], "gpt-6.1-sol")]:
+                for options, model in [([], "gpt-6.3-astra"), (["--model", "gpt-6.1-sol"], "gpt-6.1-sol")]:
                     with self.subTest(model=model):
                         with self.assertRaises(SystemExit):
                             main(["code", "--repo", folder, *options])

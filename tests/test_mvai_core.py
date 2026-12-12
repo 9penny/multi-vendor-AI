@@ -104,7 +104,7 @@ class QuotaPolicyTests(unittest.TestCase):
             self.assertFalse(d_ready.requires_user_confirm)
             self.assertEqual(d_ready.channel, "wenvel-api")
             self.assertEqual(d_ready.api_base, "https://api.wenvel.com/v1")
-            self.assertEqual(d_ready.model, "gpt-5.6-sol")
+            self.assertEqual(d_ready.model, "gpt-6.3-astra")
             self.assertEqual(d_ready.reasoning_effort, "high")
 
             d_missing = evaluate_gpt_gate(has_api_key=False)
@@ -372,7 +372,7 @@ class QuotaPolicyTests(unittest.TestCase):
         self.assertTrue(out["gpt_api_gate"]["allowed"])
         self.assertEqual(out["gpt_api_gate"]["channel"], "wenvel-api")
         self.assertEqual(out["gpt_api_gate"]["api_base"], "https://api.wenvel.com/v1")
-        self.assertEqual(out["gpt_api_gate"]["model"], "gpt-5.6-sol")
+        self.assertEqual(out["gpt_api_gate"]["model"], "gpt-6.3-astra")
         self.assertEqual(out["gpt_api_gate"]["reasoning_effort"], "high")
 
 
@@ -769,7 +769,7 @@ class ClaudeBridgeAndGptFailoverTests(unittest.TestCase):
             }
             with patch.dict(os.environ, clean_env, clear=False):
                 self.assertEqual(get_gpt_api_base(), "https://api.wenvel.com/v1")
-                self.assertEqual(get_gpt_model(), "gpt-5.6-sol")
+                self.assertEqual(get_gpt_model(), "gpt-6.3-astra")
                 self.assertEqual(get_gpt_reasoning_effort(), "high")
                 self.assertIsNone(load_gpt_api_key())
 
@@ -782,7 +782,7 @@ class ClaudeBridgeAndGptFailoverTests(unittest.TestCase):
             with patch.dict(os.environ, {**clean_env, "MVAI_GPT_API_KEY": "sk-from-env"}, clear=False):
                 self.assertEqual(load_gpt_api_key(), "sk-from-env")
 
-    def test_invoke_gpt_api_targets_wenvel_with_gpt_5_6_sol_and_high_effort(self) -> None:
+    def test_invoke_gpt_api_targets_wenvel_with_default_review_model_and_high_effort(self) -> None:
         captured: dict = {}
 
         class FakeResp:
@@ -830,7 +830,7 @@ class ClaudeBridgeAndGptFailoverTests(unittest.TestCase):
         self.assertEqual(res, {"summary": "Looks clean", "findings": []})
         self.assertEqual(captured["url"], "https://api.wenvel.com/v1/chat/completions")
         self.assertEqual(captured["auth"], "Bearer sk-wenvel-secret")
-        self.assertEqual(captured["payload"]["model"], "gpt-5.6-sol")
+        self.assertEqual(captured["payload"]["model"], "gpt-6.3-astra")
         self.assertEqual(captured["payload"]["reasoning_effort"], "high")
         self.assertEqual(captured["payload"]["response_format"], {"type": "json_object"})
 
@@ -877,10 +877,10 @@ class ClaudeBridgeAndGptFailoverTests(unittest.TestCase):
             self.assertEqual(out["task_id"], profile_git_diff(root).diff_hash)
             self.assertEqual(out["channel_used"], "wenvel-api")
             self.assertEqual(out["api_base"], "https://api.wenvel.com/v1")
-            self.assertEqual(out["model"], "gpt-5.6-sol")
+            self.assertEqual(out["model"], "gpt-6.3-astra")
             self.assertEqual(out["effort"], "high")
             self.assertEqual(out["verdict"], "PASS")
-            self.assertEqual(captured_kwargs["model"], "gpt-5.6-sol")
+            self.assertEqual(captured_kwargs["model"], "gpt-6.3-astra")
             self.assertEqual(captured_kwargs["effort"], "high")
 
     def test_malformed_api_review_payload_is_rejected_not_treated_as_pass(self) -> None:
@@ -1031,13 +1031,17 @@ class RepoContextEnrichmentTests(unittest.TestCase):
                 crit_prompts.append(user_prompt)
                 return {"verdict": "SOUND", "summary": "Good", "risks": [], "simplifications": []}
 
-            with patch("mvai.gpt_engine._invoke_gpt_api_structured", side_effect=fake_api_crit):
+            model_env = dict.fromkeys(("MVAI_GPT_MODEL", "MVAI_WENVEL_MODEL", "MVAI_URZON_MODEL"), "")
+            with patch.dict(os.environ, model_env), patch(
+                "mvai.gpt_engine._invoke_gpt_api_structured", side_effect=fake_api_crit
+            ) as api:
                 cres = run_gpt_critique(
                     plan_text="Add subtraction helper",
                     repo_dir=repo,
                     api_key="sk-test",
                 )
             self.assertEqual(cres.get("context_sources"), [])
+            self.assertEqual(api.call_args.kwargs["model"], "gpt-6.3-astra")
             self.assertEqual(crit_prompts[0], "Add subtraction helper")
 
     def test_aoci_volumes_fras_relations_bracketed_routes_and_untrusted_boundary(self) -> None:

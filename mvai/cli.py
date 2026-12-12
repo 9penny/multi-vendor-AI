@@ -12,6 +12,8 @@ from typing import Any
 from mvai.claude_bridge import dispatch_claude_ui
 from mvai.config import (
     DEFAULT_CODING_MODEL,
+    DEFAULT_CRITIQUE_MODEL,
+    DEFAULT_REVIEW_MODEL,
     get_cache_dir,
     get_claude_model,
     get_config_dir,
@@ -103,6 +105,7 @@ def cmd_doctor(_args: argparse.Namespace) -> int:
         "gpt_coding_model": DEFAULT_CODING_MODEL,
         "gpt_coding_effort": "high",
         "gpt_default_model": get_gpt_model(),
+        "gpt_critique_model": get_gpt_model(DEFAULT_CRITIQUE_MODEL),
         "gpt_default_effort": get_gpt_reasoning_effort(),
         "gpt_api_key_present": has_gpt_key,
         "aoci_bin": resolve_aoci_bin(),
@@ -344,7 +347,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_rev.add_argument("--repo", default=".", help="Target Git repository root (default: current directory)")
     p_rev.add_argument("--base", default=None, help="Optional base branch/ref to diff against")
     p_rev.add_argument("--staged", action="store_true", help="Audit staged index (`git diff --cached`) specifically")
-    p_rev.add_argument("--model", default=None, help="Override GPT model ID (default: gpt-5.6-sol)")
+    p_rev.add_argument("--model", default=None, help=f"Override GPT model ID (default: {DEFAULT_REVIEW_MODEL})")
     p_rev.add_argument("--effort", choices=["auto", "low", "medium", "high", "xhigh"], default="high")
     p_rev.add_argument("--escalate", action="store_true", help="Force high reasoning effort")
     p_rev.add_argument("--task", help="Review task ID. Reuse the ID returned by a blocked review after editing.")
@@ -356,7 +359,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_crit.add_argument("--repo", default=".", help="Workspace directory context")
     p_crit.add_argument("--file", default=None, help="Markdown/text file containing the proposed plan")
     p_crit.add_argument("--prompt", default=None, help="Inline plan text to critique")
-    p_crit.add_argument("--model", default=None, help="Override GPT model ID (default: gpt-5.6-sol)")
+    p_crit.add_argument("--model", default=None, help=f"Override GPT model ID (default: {DEFAULT_CRITIQUE_MODEL})")
     p_crit.add_argument("--effort", choices=["low", "medium", "high", "xhigh"], default="high")
     p_crit.set_defaults(func=cmd_critique)
 

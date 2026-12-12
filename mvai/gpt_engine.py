@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from mvai.config import (
+    DEFAULT_CRITIQUE_MODEL,
     get_gpt_api_base,
     get_gpt_model,
     get_gpt_reasoning_effort,
@@ -520,7 +521,7 @@ def run_gpt_critique(
         )
 
     eff = choose_reasoning_effort(requested=effort)
-    chosen_model = (model or get_gpt_model()).strip()
+    chosen_model = (model or get_gpt_model(DEFAULT_CRITIQUE_MODEL)).strip()
 
     ctx_bundle = collect_critique_context(repo_dir, plan_text)
     if ctx_bundle.text:

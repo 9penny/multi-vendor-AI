@@ -4,7 +4,9 @@ import os
 from pathlib import Path
 
 
-DEFAULT_CODING_MODEL = "gpt-6-astra"
+DEFAULT_CODING_MODEL = "gpt-6.3-astra"
+DEFAULT_REVIEW_MODEL = "gpt-6.3-astra"
+DEFAULT_CRITIQUE_MODEL = "gpt-6.3-astra"
 
 
 def get_config_dir() -> Path:
@@ -27,12 +29,12 @@ def get_gpt_api_base() -> str:
     return "https://api.wenvel.com/v1"
 
 
-def get_gpt_model() -> str:
+def get_gpt_model(default: str = DEFAULT_REVIEW_MODEL) -> str:
     for env_var in ("MVAI_GPT_MODEL", "MVAI_WENVEL_MODEL", "MVAI_URZON_MODEL"):
         val = os.getenv(env_var, "").strip()
         if val:
             return val
-    return "gpt-5.6-sol"
+    return default
 
 
 def get_gpt_reasoning_effort() -> str:

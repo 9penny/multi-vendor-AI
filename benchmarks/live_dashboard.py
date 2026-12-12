@@ -50,6 +50,11 @@ def read_records(directory):
 
 
 def snapshot(root):
+    # Later entrants run the same eight cases as the original finalists.
+    challengers = [
+        model for model in ("thor-language", "gpt-6.3-astra")
+        if (root / "work" / model).is_dir()
+    ]
     contests = []
     for group, tasks in GROUPS.items():
         folder = (
@@ -59,7 +64,7 @@ def snapshot(root):
         local = read_records(folder / "local-final")
         official = read_records(folder / "scores")
         participants = ["gpt-6-astra", "gpt-6.1-sol"] if group == "finals" else MODELS
-        for model in participants:
+        for model in participants + challengers:
             for task in tasks:
                 prefix = f"{model}_{task}_r"
                 reference = official.get(f"gold_{task}_r0", ({},))[0]
@@ -103,7 +108,7 @@ def snapshot(root):
                 contests.append(entry)
     return {
         "tasks": TASKS,
-        "models": MODELS,
+        "models": MODELS + challengers,
         "contests": contests,
         "verified": all(
             a["image"] for c in contests for a in c["attempts"] if a["patch"]

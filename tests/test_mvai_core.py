@@ -84,6 +84,29 @@ class QuotaPolicyTests(unittest.TestCase):
         self.assertFalse(d_wk.allowed)
         self.assertTrue(d_wk.requires_user_confirm)
 
+    def test_claude_gate_requires_two_valid_percentages(self):
+        for bad in (None, True, float("nan"), float("inf"), 105, -3, "50"):
+            for five, week in ((74, bad), (bad, 74)):
+                for per_account in (True, False):
+                    with self.subTest(five=five, week=week, accounts=per_account):
+                        summary = _sample_summary(claude_5h=five, claude_wk=week)
+                        if per_account:
+                            summary["antigravity"]["claude_gpt"]["accounts"] = [
+                                {"five_hour_pct": 80, "weekly_pct": 80},
+                                {"five_hour_pct": five, "weekly_pct": week},
+                            ]
+                        gate = evaluate_claude_gate(summary)
+                        self.assertFalse(gate.allowed)
+                        self.assertTrue(gate.requires_user_confirm)
+
+    def test_cli_review_effort_precedence(self):
+        from mvai.cli import build_parser
+        with patch.dict(os.environ, {"MVAI_GPT_REASONING_EFFORT": "low"}):
+            for cmd in ("review", "critique"):
+                for flags, expected in (([], "low"), (["--effort", "high"], "high")):
+                    args = build_parser().parse_args([cmd, *flags])
+                    self.assertEqual(choose_reasoning_effort(requested=args.effort), expected)
+
     def test_gpt_gate_reports_wenvel_api_readiness_and_defaults(self) -> None:
         with patch.dict(
             os.environ,
@@ -969,6 +992,7 @@ class ClaudeBridgeAndGptFailoverTests(unittest.TestCase):
             self.assertIn("DESIGN.md", brief)
 
 
+@patch.dict(os.environ, {"MVAI_REPO_CONTEXT": "aoci,codegraph"})
 class RepoContextEnrichmentTests(unittest.TestCase):
     def _init_git_repo(self, root: Path) -> None:
         subprocess.run(["git", "init", "-q"], cwd=root, stdin=subprocess.DEVNULL, check=True)
@@ -1420,8 +1444,10 @@ class RepoContextEnrichmentTests(unittest.TestCase):
             self.assertEqual(rres_deg.get("context_sources"), [])
 
     @unittest.skipUnless(
-        bool(shutil.which("codegraph") or (Path.home() / ".local/bin/codegraph").is_file()),
-        "Real codegraph CLI not installed",
+        "codegraph" in os.getenv("MVAI_REPO_CONTEXT", "").split(",")
+        and os.getenv("MVAI_DISABLE_REPO_CONTEXT", "").strip().lower() not in ("1", "true", "yes")
+        and bool(shutil.which("codegraph") or (Path.home() / ".local/bin/codegraph").is_file()),
+        "Real CodeGraph integration requires session opt-in and an installed CLI",
     )
     def test_real_codegraph_cli_integration_when_installed(self) -> None:
         from mvai.config import resolve_codegraph_bin

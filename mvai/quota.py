@@ -199,9 +199,9 @@ def parse_agy_usage_payload(payload: Any, now_ts: float | None = None) -> dict[s
             if not isinstance(b, dict):
                 continue
             raw_frac = b.get("remaining_fraction") if "remaining_fraction" in b else b.get("remainingFraction")
-            if isinstance(raw_frac, bool) or not isinstance(raw_frac, (int, float)) or not math.isfinite(float(raw_frac)):
+            if isinstance(raw_frac, bool) or not isinstance(raw_frac, (int, float)) or not 0 <= raw_frac <= 1:
                 continue
-            pct = round(max(0.0, min(100.0, float(raw_frac) * 100.0)), 2)
+            pct = round(float(raw_frac) * 100.0, 2)
             win = f"{b.get('window') or ''} {b.get('id') or ''} {b.get('name') or ''} {b.get('label') or ''}".lower()
             reset_raw = b.get("reset_time") if "reset_time" in b else b.get("resetTime")
             reset_min = _parse_iso_reset_minutes(reset_raw, now_ts=now_ts)
@@ -272,14 +272,10 @@ def fetch_local_antigravity_quota(
     return parse_agy_usage_payload(payload)
 
 
-def _account_passes_threshold(acc: dict[str, Any], keys: tuple[str, ...], limit: float) -> tuple[bool, float | None]:
-    if acc.get("blocked"):
-        return (False, 0.0)
-    vals = [float(acc[k]) for k in keys if isinstance(acc.get(k), (int, float))]
-    if not vals:
-        return (True, None)
-    bneck = min(vals)
-    return (bneck > limit, bneck)
+def _percentage(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 100:
+        return None
+    return float(value)
 
 
 def evaluate_claude_gate(
@@ -310,48 +306,30 @@ def evaluate_claude_gate(
                 reason=f"Pinned MVAI_ANTIGRAVITY_ACCOUNT={pinned_ag!r} not found in quota summary",
             )
         # Local Antigravity session uses a fixed signed-in account: unless pinned, require ALL active accounts > limit
-        results = [_account_passes_threshold(a, ("five_hour_pct", "weekly_pct"), limit) for a in scoped]
-        all_ok = all(ok for ok, _ in results)
-        worst_idx = min(
-            range(len(scoped)),
-            key=lambda i: results[i][1] if results[i][1] is not None else 100.0,
-        )
-        worst_acc = scoped[worst_idx]
-        fh_v = float(worst_acc["five_hour_pct"]) if isinstance(worst_acc.get("five_hour_pct"), (int, float)) else None
-        wk_v = float(worst_acc["weekly_pct"]) if isinstance(worst_acc.get("weekly_pct"), (int, float)) else None
-        if all_ok:
-            return ClaudeGateDecision(
-                allowed=True,
-                requires_user_confirm=False,
-                five_hour_pct=fh_v,
-                weekly_pct=wk_v,
-                reset_5h_in_min=r5,
-                reset_week_in_min=rwk,
-                reason=f"Healthy (5h={fh_v if fh_v is not None else 'N/A'}%, week={wk_v if wk_v is not None else 'N/A'}%)",
-            )
-        return ClaudeGateDecision(
-            allowed=False,
-            requires_user_confirm=True,
-            five_hour_pct=fh_v,
-            weekly_pct=wk_v,
-            reset_5h_in_min=r5,
-            reset_week_in_min=rwk,
-            reason=f"Claude account quota at/below {limit:.1f}% (5h={fh_v}%, week={wk_v}%)",
-        )
+        def bottleneck(account: dict[str, Any]) -> float:
+            five = _percentage(account.get("five_hour_pct"))
+            week = _percentage(account.get("weekly_pct"))
+            if account.get("blocked") or five is None or week is None:
+                return -1
+            return min(five, week)
 
-    fh = cg.get("best_5h_pct")
-    wk = cg.get("best_week_pct")
-    fh_val = float(fh) if isinstance(fh, (int, float)) else None
-    wk_val = float(wk) if isinstance(wk, (int, float)) else None
-    blocked = bool(cg.get("blocked")) or not bool(cg.get("any_available", False))
+        worst = min(scoped, key=bottleneck)
+        fh_val = _percentage(worst.get("five_hour_pct"))
+        wk_val = _percentage(worst.get("weekly_pct"))
+        blocked = bool(worst.get("blocked"))
+    else:
+        fh_val = _percentage(cg.get("best_5h_pct"))
+        wk_val = _percentage(cg.get("best_week_pct"))
+        blocked = bool(cg.get("blocked")) or not bool(cg.get("any_available", False))
 
     low_reasons: list[str] = []
     if blocked:
-        low_reasons.append("Claude/GPT quota group is currently unavailable or exhausted")
-    if fh_val is not None and fh_val <= limit:
-        low_reasons.append(f"5h remaining {fh_val:.1f}% <= {limit:.1f}% threshold")
-    if wk_val is not None and wk_val <= limit:
-        low_reasons.append(f"weekly remaining {wk_val:.1f}% <= {limit:.1f}% threshold")
+        low_reasons.append("Claude/GPT quota is unavailable or exhausted")
+    for name, value in (("5h", fh_val), ("weekly", wk_val)):
+        if value is None:
+            low_reasons.append(f"{name} remaining quota unknown")
+        elif value <= limit:
+            low_reasons.append(f"{name} remaining {value:.1f}% <= {limit:.1f}% threshold")
 
     if low_reasons:
         return ClaudeGateDecision(

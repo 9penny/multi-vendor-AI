@@ -49,7 +49,7 @@ mvai critique --repo /abs/repo --file /path/to/plan.md
 mvai critique --repo /abs/repo --prompt "Proposed architecture: ..."
 ```
 
-Incorporate valid `P0`/`P1` risk mitigations and simplifications before writing code. *(When the target `--repo` contains `aoci.txt`/`aoci.code.txt` or `.codegraph/`, `mvai critique`, `mvai review`, and `mvai claude-ui` automatically attach governed FRAS contracts, 1-hop `R` relations, symbol dependents, and impacted tests with zero manual wiring.)*
+Incorporate valid `P0`/`P1` risk mitigations and simplifications before writing code. Respect local session choices. When ~/.local/bin/context-session is available and the user enabled index tools for this conversation, run the requested critique, review or claude-ui via `~/.local/bin/context-session mvai ...` with the same session key, if any. Never enable indexes implicitly.
 
 ## 3. Review and the optional commit gate
 

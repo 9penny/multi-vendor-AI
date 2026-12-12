@@ -32,7 +32,7 @@ from mvai.gpt_engine import run_gpt_critique, run_gpt_review
 from mvai.hook_gate import evaluate_pre_tool_use
 from mvai.quota import evaluate_claude_gate, evaluate_gpt_gate, fetch_local_antigravity_quota, fetch_quota_summary
 from mvai.receipts import ReceiptStore
-from mvai.repo_context import inspect_repo_indexes
+from mvai.repo_context import enabled_repo_context_sources, inspect_repo_indexes
 
 EXIT_QUOTA_CONFIRM = 20
 EXIT_ESCALATE_HUMAN = 3
@@ -187,6 +187,7 @@ def cmd_status(args: argparse.Namespace) -> int:
             "session_armed": store.is_conversation_armed(cid),
             "repo": str(repo_dir),
             "repo_enforce_file": (repo_dir / ".mvai-enforce").exists(),
+            "enabled_repo_context_sources": sorted(enabled_repo_context_sources()),
             "repo_indexes": inspect_repo_indexes(repo_dir),
             "last_receipt": store.load(repo_dir) or None,
         }
@@ -348,7 +349,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_rev.add_argument("--base", default=None, help="Optional base branch/ref to diff against")
     p_rev.add_argument("--staged", action="store_true", help="Audit staged index (`git diff --cached`) specifically")
     p_rev.add_argument("--model", default=None, help=f"Override GPT model ID (default: {DEFAULT_REVIEW_MODEL})")
-    p_rev.add_argument("--effort", choices=["auto", "low", "medium", "high", "xhigh"], default="high")
+    p_rev.add_argument("--effort", choices=["auto", "low", "medium", "high", "xhigh"], default=None)
     p_rev.add_argument("--escalate", action="store_true", help="Force high reasoning effort")
     p_rev.add_argument("--task", help="Review task ID. Reuse the ID returned by a blocked review after editing.")
     p_rev.add_argument("--reset-rounds", action="store_true", help="Reset prior sticky escalation state after human approval")
@@ -360,7 +361,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_crit.add_argument("--file", default=None, help="Markdown/text file containing the proposed plan")
     p_crit.add_argument("--prompt", default=None, help="Inline plan text to critique")
     p_crit.add_argument("--model", default=None, help=f"Override GPT model ID (default: {DEFAULT_CRITIQUE_MODEL})")
-    p_crit.add_argument("--effort", choices=["low", "medium", "high", "xhigh"], default="high")
+    p_crit.add_argument("--effort", choices=["low", "medium", "high", "xhigh"], default=None)
     p_crit.set_defaults(func=cmd_critique)
 
     p_cl = sub.add_parser("claude-ui", help="Dispatch distilled frontend/aesthetic task to Claude Opus 5.5 (10%% quota gated)")

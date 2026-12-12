@@ -5,11 +5,11 @@ from dataclasses import dataclass, field
 import os
 from pathlib import Path, PurePosixPath
 import re
-import stat
 import subprocess
 from typing import Sequence
 
 from mvai.config import resolve_codegraph_bin
+from mvai.repo_files import open_repo_entry
 
 _NON_QUERYABLE_EXTS = {
     ".md",
@@ -77,8 +77,12 @@ class RepoContextBundle:
     sources: list[str] = field(default_factory=list)
 
 
-def _is_repo_context_disabled() -> bool:
-    return os.getenv("MVAI_DISABLE_REPO_CONTEXT", "").strip().lower() in ("1", "true", "yes")
+def enabled_repo_context_sources() -> set[str]:
+    """Use only the current invocation's selection, subject to the kill switch."""
+    if os.getenv("MVAI_DISABLE_REPO_CONTEXT", "").strip().lower() in ("1", "true", "yes"):
+        return set()
+    selection = os.getenv("MVAI_REPO_CONTEXT", "")
+    return {"aoci", "codegraph"}.intersection(item.strip() for item in selection.split(","))
 
 
 def _normalize_rel_posix(raw: str) -> str | None:
@@ -113,170 +117,21 @@ def _normalize_scope_path(raw: str, root_dir: Path) -> str | None:
     return _normalize_rel_posix(rel.as_posix())
 
 
-def _is_win_reparse_or_link(st: os.stat_result) -> bool:
-    if stat.S_ISLNK(st.st_mode):
-        return True
-    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
-    return bool(getattr(st, "st_file_attributes", 0) & reparse_flag)
-
-
-def _win_final_path_from_fd(fd: int) -> str | None:
-    """Resolve the canonical path of an already-opened file descriptor on Windows via `GetFinalPathNameByHandleW`."""
-    if os.name != "nt":
-        return None
-    try:
-        import ctypes
-        import msvcrt
-
-        handle = msvcrt.get_osfhandle(fd)
-        GetFinalPathNameByHandleW = ctypes.windll.kernel32.GetFinalPathNameByHandleW
-        GetFinalPathNameByHandleW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32]
-        GetFinalPathNameByHandleW.restype = ctypes.c_uint32
-        needed = GetFinalPathNameByHandleW(handle, None, 0, 0)
-        if not needed:
-            return None
-        buf = ctypes.create_unicode_buffer(needed + 1)
-        written = GetFinalPathNameByHandleW(handle, buf, needed + 1, 0)
-        if not written or written > needed:
-            return None
-        raw = buf.value
-        if raw.startswith("\\\\?\\UNC\\"):
-            raw = "\\\\" + raw[8:]
-        elif raw.startswith("\\\\?\\"):
-            raw = raw[4:]
-        return os.path.normcase(os.path.normpath(raw))
-    except Exception:
-        return None
-
-
 def _safe_open_repo_bytes(
     repo_dir: Path,
     rel_path: str,
     max_bytes: int = MAX_SNAPSHOT_BYTES,
     prefix_only: bool = False,
 ) -> bytes | None:
-    """Read a repository-local regular file using race-free `openat` (`dir_fd`) on POSIX or reparse checks on Windows."""
     norm = _normalize_rel_posix(rel_path)
     if not norm or max_bytes <= 0:
         return None
-    parts = norm.split("/")
-
-    use_dir_fd = (
-        os.name != "nt"
-        and hasattr(os, "O_DIRECTORY")
-        and hasattr(os, "O_NOFOLLOW")
-        and (os.open in getattr(os, "supports_dir_fd", set()))
-    )
-
-    if use_dir_fd:
-        cur_fd: int | None = None
-        file_fd: int | None = None
-        try:
-            st_root = os.lstat(repo_dir)
-            if not stat.S_ISDIR(st_root.st_mode):
-                return None
-            cur_fd = os.open(
-                str(repo_dir),
-                os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0),
-            )
-            for seg in parts[:-1]:
-                next_fd = os.open(
-                    seg,
-                    os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0),
-                    dir_fd=cur_fd,
-                )
-                os.close(cur_fd)
-                cur_fd = next_fd
-            file_fd = os.open(
-                parts[-1],
-                os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0),
-                dir_fd=cur_fd,
-            )
-            os.close(cur_fd)
-            cur_fd = None
-
-            st_file = os.fstat(file_fd)
-            if not stat.S_ISREG(st_file.st_mode):
-                return None
-            if not prefix_only and st_file.st_size > max_bytes:
-                return None
-
-            chunks: list[bytes] = []
-            remaining = max_bytes
-            while remaining > 0:
-                buf = os.read(file_fd, min(65536, remaining if prefix_only else remaining + 1))
-                if not buf:
-                    break
-                chunks.append(buf)
-                remaining -= len(buf)
-                if not prefix_only and remaining < 0:
-                    return None
-            if not prefix_only:
-                extra = os.read(file_fd, 1)
-                if extra:
-                    return None
-            return b"".join(chunks)
-        except OSError:
-            return None
-        finally:
-            if file_fd is not None:
-                try:
-                    os.close(file_fd)
-                except OSError:
-                    pass
-            if cur_fd is not None:
-                try:
-                    os.close(cur_fd)
-                except OSError:
-                    pass
-
-    # Windows fallback: verify every component lacks symlink/reparse attributes before & after open
     try:
-        st_root = os.lstat(repo_dir)
-        if not stat.S_ISDIR(st_root.st_mode) or _is_win_reparse_or_link(st_root):
-            return None
-        real_root = os.path.normcase(os.path.realpath(repo_dir))
-        cur = repo_dir
-        for seg in parts[:-1]:
-            cur = cur / seg
-            st_dir = os.lstat(cur)
-            if not stat.S_ISDIR(st_dir.st_mode) or _is_win_reparse_or_link(st_dir):
-                return None
-        target = cur / parts[-1]
-        st_target = os.lstat(target)
-        if not stat.S_ISREG(st_target.st_mode) or _is_win_reparse_or_link(st_target):
-            return None
-        if not prefix_only and st_target.st_size > max_bytes:
-            return None
-
-        flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
-        fd = os.open(str(target), flags)
-        try:
-            st_fd = os.fstat(fd)
-            if not stat.S_ISREG(st_fd.st_mode) or _is_win_reparse_or_link(st_fd):
-                return None
-            handle_path = _win_final_path_from_fd(fd)
-            if not handle_path:
-                return None
-            if os.path.commonpath([real_root, handle_path]) != real_root or handle_path == real_root:
-                return None
-
-            chunks = []
-            remaining = max_bytes
-            while remaining > 0:
-                buf = os.read(fd, min(65536, remaining if prefix_only else remaining + 1))
-                if not buf:
-                    break
-                chunks.append(buf)
-                remaining -= len(buf)
-                if not prefix_only and remaining < 0:
-                    return None
-            if not prefix_only and os.read(fd, 1):
-                return None
-            return b"".join(chunks)
-        finally:
-            os.close(fd)
-    except (OSError, ValueError):
+        with open_repo_entry(repo_dir, norm) as stream:
+            assert not isinstance(stream, str)
+            data = stream.read(max_bytes if prefix_only else max_bytes + 1)
+            return data if len(data) <= max_bytes else None
+    except OSError:
         return None
 
 
@@ -830,9 +685,10 @@ def _assemble_budgeted_bundle(
 
 
 def inspect_repo_indexes(repo_dir: Path) -> dict[str, bool]:
+    sources = enabled_repo_context_sources()
     return {
-        "aoci": _load_aoci_snapshot(repo_dir, source_mode="worktree") is not None,
-        "codegraph": _has_local_codegraph_db(repo_dir),
+        "aoci": "aoci" in sources and _load_aoci_snapshot(repo_dir, source_mode="worktree") is not None,
+        "codegraph": "codegraph" in sources and _has_local_codegraph_db(repo_dir),
     }
 
 
@@ -842,13 +698,14 @@ def collect_review_context(
     max_chars: int = 8_000,
     source_mode: str = "worktree",
 ) -> RepoContextBundle:
-    if _is_repo_context_disabled():
+    sources = enabled_repo_context_sources()
+    if not sources:
         return RepoContextBundle()
 
     norm_files = [n for f in changed_files if (n := _normalize_rel_posix(f))]
     named_sections: list[tuple[str, str]] = []
 
-    snap = _load_aoci_snapshot(repo_dir, source_mode=source_mode)
+    snap = _load_aoci_snapshot(repo_dir, source_mode=source_mode) if "aoci" in sources else None
     if snap is not None:
         aoci_lines: list[str] = []
         if snap.project:
@@ -879,7 +736,7 @@ def collect_review_context(
 
     # Short-circuit BEFORE running any working-tree Git checks when `.codegraph/codegraph.db` is absent!
     code_targets = [f for f in norm_files if _is_queryable_code_file(f)][:6]
-    if code_targets and _has_local_codegraph_db(repo_dir) and _worktree_matches_snapshot(repo_dir, source_mode):
+    if "codegraph" in sources and code_targets and _has_local_codegraph_db(repo_dir) and _worktree_matches_snapshot(repo_dir, source_mode):
         verified_repo = _verify_codegraph_repo_bound(
             repo_dir,
             require_clean_sync=(source_mode in ("index", "head")),
@@ -915,13 +772,14 @@ def collect_critique_context(
     plan_text: str,
     max_chars: int = 10_000,
 ) -> RepoContextBundle:
-    if _is_repo_context_disabled():
+    sources = enabled_repo_context_sources()
+    if not sources:
         return RepoContextBundle()
 
     named_sections: list[tuple[str, str]] = []
     lower_plan = plan_text.lower()
 
-    snap = _load_aoci_snapshot(repo_dir, source_mode="worktree")
+    snap = _load_aoci_snapshot(repo_dir, source_mode="worktree") if "aoci" in sources else None
     if snap is not None:
         aoci_lines: list[str] = []
         if snap.project:
@@ -961,7 +819,7 @@ def collect_critique_context(
             named_sections.append(("aoci", "### AOCI Architecture Map & Invariants\n" + "\n".join(aoci_lines)))
 
     # Never pass free-form private `plan_text` in CodeGraph `argv`: match tracked repo paths in-memory instead!
-    verified_repo = _verify_codegraph_repo_bound(repo_dir)
+    verified_repo = _verify_codegraph_repo_bound(repo_dir) if "codegraph" in sources else None
     if verified_repo:
         cg_parts: list[str] = []
         tree_out = _run_codegraph(
@@ -1008,13 +866,14 @@ def collect_claude_ui_context(
     context_files: Sequence[str],
     max_chars: int = 4_500,
 ) -> RepoContextBundle:
-    if _is_repo_context_disabled():
+    sources = enabled_repo_context_sources()
+    if not sources:
         return RepoContextBundle()
 
     norm_files = [n for f in context_files if (n := _normalize_scope_path(f, workspace_dir))]
     named_sections: list[tuple[str, str]] = []
 
-    snap = _load_aoci_snapshot(workspace_dir, source_mode="worktree")
+    snap = _load_aoci_snapshot(workspace_dir, source_mode="worktree") if "aoci" in sources else None
     if snap is not None:
         aoci_lines: list[str] = []
         if snap.global_invariants:
@@ -1034,7 +893,7 @@ def collect_claude_ui_context(
         if aoci_lines:
             named_sections.append(("aoci", "### AOCI Scoped Contracts\n" + "\n".join(aoci_lines)))
 
-    verified_ws = _verify_codegraph_repo_bound(workspace_dir)
+    verified_ws = _verify_codegraph_repo_bound(workspace_dir) if "codegraph" in sources else None
     if verified_ws:
         cg_parts: list[str] = []
         for rel_f in [f for f in norm_files if _is_queryable_code_file(f)][:4]:

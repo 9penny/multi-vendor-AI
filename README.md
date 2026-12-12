@@ -28,7 +28,7 @@
 
 - **Claude Opus 5.5 水位守卫**：优先直查本机已登录 Antigravity 会话的 `agy usage --json` 实时配额（未安装或显式指定 `MVAI_ANTIGRAVITY_ACCOUNT` 时回退 `https://api.ur-zon.com/cpa-quota/api/summary`），`5h > 10%` 且 `周限额 > 10%` 静默放行；任一触线返回退出码 `20` 停机征询用户。采用 **`DESIGN.md` 视觉锚点 + 标杆组件** 模式将 Claude 额度杠杆放大 5~10 倍。
 - **GPT 评审 API**：直接调用 `https://api.wenvel.com/v1/chat/completions`，代码评审和方案评审默认使用 **`gpt-6.3-astra`**，默认推理强度 **`high`**（可通过 `MVAI_GPT_API_BASE` / `MVAI_GPT_MODEL` / `MVAI_GPT_REASONING_EFFORT` 覆盖）。
-- **目标仓索引自动感知（AOCI + CodeGraph 零侵入增强）**：若目标仓库存在 `aoci.txt` / `aoci.code.txt`（及 `aoci.database.txt`）或 `.codegraph/`，`mvai critique`、`mvai review` 与 `mvai claude-ui` 会自动提取受管 FRAS 契约、1 跳 `R` 强关联对象、`S` 隐性红线以及符号调用方/受影响单测注入提示词（补齐纯 API 通道视野并节省 Codex/Claude 盲搜额度）；未建索引的仓库保持零额外开销（也可设 `MVAI_DISABLE_REPO_CONTEXT=1` 显式关闭）。
+- **评审上下文**：每个会话默认关闭索引。用户明确选择后，通过 `context-session mvai ...` 将本会话允许的来源传给命令（`MVAI_REPO_CONTEXT`）。`status` 只检查已选择的来源；`MVAI_DISABLE_REPO_CONTEXT=1` 可关闭本次调用的全部索引。
 - **2 轮拉锯熔断（`ESCALATE_TO_HUMAN`）**：仅 `P0 / P1` 真缺陷阻塞合并（忽略主观 `P2`）；同一审查任务连续 2 轮仍有分歧立即停手交人类裁决，拒绝死循环或自动带病放行。
 
 ## 3. CLI 速查

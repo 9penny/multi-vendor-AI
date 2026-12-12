@@ -2,15 +2,13 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
-import stat
 import subprocess
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from mvai.config import (
     DEFAULT_CRITIQUE_MODEL,
@@ -20,6 +18,7 @@ from mvai.config import (
     load_gpt_api_key,
 )
 from mvai.receipts import ReceiptStore
+from mvai.repo_files import open_repo_entry
 from mvai.repo_context import collect_critique_context, collect_review_context
 
 NON_CODE_EXTENSIONS = {
@@ -108,27 +107,16 @@ def _is_code_file(rel_path: str) -> bool:
     return Path(rel_path).suffix.lower() not in NON_CODE_EXTENSIONS
 
 
-def _read_regular_file_nofollow(path: Path, max_inline_bytes: int = 64_000) -> tuple[int, str, bytes | None]:
-    """Open file with O_NOFOLLOW (eliminating lstat->open TOCTOU), returning `(size, sha256, inline_bytes_or_None)`."""
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
-    fd = os.open(str(path), flags)
-    try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
-            raise OSError("not a regular file")
-        h = hashlib.sha256()
-        chunks: list[bytes] = []
-        keep_inline = st.st_size <= max_inline_bytes
-        while True:
-            buf = os.read(fd, 65536)
-            if not buf:
-                break
-            h.update(buf)
-            if keep_inline:
-                chunks.append(buf)
-        return (st.st_size, h.hexdigest(), b"".join(chunks) if keep_inline else None)
-    finally:
-        os.close(fd)
+def _hash_untracked_file(stream: BinaryIO, max_inline_bytes: int = 64_000) -> tuple[int, str, bytes | None]:
+    digest = hashlib.sha256()
+    prefix = bytearray()
+    size = 0
+    while chunk := stream.read(65536):
+        digest.update(chunk)
+        size += len(chunk)
+        if size <= max_inline_bytes:
+            prefix.extend(chunk)
+    return size, digest.hexdigest(), bytes(prefix) if size <= max_inline_bytes else None
 
 
 def _validate_review_payload(obj: Any) -> dict[str, Any]:
@@ -185,6 +173,7 @@ def profile_git_diff(
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 stdin=subprocess.DEVNULL,
+                timeout=30,
             ).returncode
             == 0
         )
@@ -200,6 +189,7 @@ def profile_git_diff(
         encoding="utf-8",
         errors="replace",
         stdin=subprocess.DEVNULL,
+        timeout=30,
         check=False,
     )
     names_proc = subprocess.run(
@@ -210,6 +200,7 @@ def profile_git_diff(
         encoding="utf-8",
         errors="replace",
         stdin=subprocess.DEVNULL,
+        timeout=30,
         check=False,
     )
     if diff_proc.returncode != 0 or names_proc.returncode != 0:
@@ -231,58 +222,51 @@ def profile_git_diff(
             encoding="utf-8",
             errors="replace",
             stdin=subprocess.DEVNULL,
+            timeout=30,
             check=False,
         )
         if untracked_proc.returncode != 0:
             raise RuntimeError(f"git ls-files failed in {repo_dir}: {(untracked_proc.stderr or '').strip()}")
         for rel_s in sorted(e for e in (untracked_proc.stdout or "").split("\0") if e):
             changed_files.append(rel_s)
-            fpath = repo_dir / rel_s
             try:
-                st = os.lstat(fpath)
+                with open_repo_entry(repo_dir, rel_s, allow_link=True) as entry:
+                    if isinstance(entry, str):
+                        diff_chunks.append(
+                            f"\ndiff --git a/{rel_s} b/{rel_s}\nnew file mode 120000\n"
+                            f"--- /dev/null\n+++ b/{rel_s}\n+{entry}\n"
+                        )
+                        continue
+                    fsize, file_sha, raw_bytes = _hash_untracked_file(entry)
             except OSError:
-                if _is_code_file(rel_s):
-                    omitted_inline_content = True
+                omitted_inline_content = True
                 continue
-
-            if stat.S_ISLNK(st.st_mode):
-                link_target = os.readlink(fpath)
-                diff_chunks.append(
-                    f"\ndiff --git a/{rel_s} b/{rel_s}\nnew file mode 120000\n--- /dev/null\n+++ b/{rel_s}\n+{link_target}\n"
-                )
-            elif stat.S_ISREG(st.st_mode):
+            if raw_bytes is not None:
                 try:
-                    fsize, file_sha, raw_bytes = _read_regular_file_nofollow(fpath, max_inline_bytes=64_000)
-                except OSError:
-                    if _is_code_file(rel_s):
-                        omitted_inline_content = True
-                    continue
-                if raw_bytes is not None:
-                    try:
-                        if b"\x00" in raw_bytes:
-                            raise UnicodeDecodeError("utf-8", raw_bytes, 0, 1, "binary")
-                        body = raw_bytes.decode("utf-8")
-                        plus_lines = "".join(f"+{ln}\n" for ln in body.splitlines())
-                        diff_chunks.append(
-                            f"\ndiff --git a/{rel_s} b/{rel_s}\nnew file mode 100644\n"
-                            f"index 0000000..{file_sha[:12]}\n--- /dev/null\n+++ b/{rel_s}\n{plus_lines}"
-                        )
-                    except UnicodeDecodeError:
-                        if _is_code_file(rel_s):
-                            omitted_inline_content = True
-                        diff_chunks.append(
-                            f"\ndiff --git a/{rel_s} b/{rel_s}\nnew binary file mode 100644\n"
-                            f"sha256 {file_sha} size {fsize}\n"
-                        )
-                        extra_untracked_lines += max(1, fsize // 120)
-                else:
+                    if b"\x00" in raw_bytes:
+                        raise UnicodeDecodeError("utf-8", raw_bytes, 0, 1, "binary")
+                    body = raw_bytes.decode("utf-8")
+                    plus_lines = "".join(f"+{ln}\n" for ln in body.splitlines())
+                    diff_chunks.append(
+                        f"\ndiff --git a/{rel_s} b/{rel_s}\nnew file mode 100644\n"
+                        f"index 0000000..{file_sha[:12]}\n--- /dev/null\n+++ b/{rel_s}\n{plus_lines}"
+                    )
+                except UnicodeDecodeError:
                     if _is_code_file(rel_s):
                         omitted_inline_content = True
                     diff_chunks.append(
-                        f"\ndiff --git a/{rel_s} b/{rel_s}\nnew large file mode 100644\n"
-                        f"sha256 {file_sha} size {fsize} (omitted inline, inspect on disk if needed)\n"
+                        f"\ndiff --git a/{rel_s} b/{rel_s}\nnew binary file mode 100644\n"
+                        f"sha256 {file_sha} size {fsize}\n"
                     )
-                    extra_untracked_lines += max(50, fsize // 80)
+                    extra_untracked_lines += max(1, fsize // 120)
+            else:
+                if _is_code_file(rel_s):
+                    omitted_inline_content = True
+                diff_chunks.append(
+                    f"\ndiff --git a/{rel_s} b/{rel_s}\nnew large file mode 100644\n"
+                    f"sha256 {file_sha} size {fsize} (omitted inline, inspect on disk if needed)\n"
+                )
+                extra_untracked_lines += max(50, fsize // 80)
 
     unique_files = tuple(sorted(set(changed_files)))
     full_diff = "".join(diff_chunks)

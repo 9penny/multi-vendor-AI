@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from cpa_quota.auth import AuthStore
-from cpa_quota.server import create_server
+from cpa_quota.server import build_quota_summary, create_server
 
 
 class FakeCpaQuotaClient:
@@ -215,7 +215,20 @@ class SummaryAndBearerAuthTests(unittest.TestCase):
         self.assertTrue(cx["any_available"])
         self.assertAlmostEqual(cx["best_5h_pct"], 84.0)
         self.assertAlmostEqual(cx["best_week_pct"], 73.0)
+        self.assertEqual(cx["long_window"], "weekly")
+        self.assertIn(cx["reset_week_in_min"], (4999, 5000))
+        self.assertIn(cx["accounts"][0]["reset_5h_in_min"], (119, 120))
         self.assertAlmostEqual(cx["best_code_review_5h_pct"], 90.0)
+
+    def test_monthly_codex_window_keeps_compatible_percent_and_reset(self) -> None:
+        quota = self.fake_cpa._codex_quota
+        window = next(w for w in quota["windows"] if w["id"] == "weekly")
+        window["id"] = "monthly"
+        cx = build_quota_summary(self.fake_cpa._cards)["codex"]
+        self.assertEqual(cx["long_window"], "monthly")
+        self.assertEqual(cx["accounts"][0]["long_window"], "monthly")
+        self.assertEqual(cx["best_week_pct"], 73.0)
+        self.assertIn(cx["reset_week_in_min"], (4999, 5000))
 
     def test_bearer_token_is_strictly_read_only_and_survives_web_logout(self) -> None:
         raw_token = self.auth_store.issue_api_token()

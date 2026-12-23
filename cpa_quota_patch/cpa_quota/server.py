@@ -146,7 +146,8 @@ def build_quota_summary(
                 if isinstance(w, dict)
             }
             fh = (win_by_id.get("five-hour") or {}).get("remaining_percent")
-            wk = (win_by_id.get("weekly") or win_by_id.get("monthly") or {}).get("remaining_percent")
+            long_window = win_by_id.get("weekly") or win_by_id.get("monthly") or {}
+            wk = long_window.get("remaining_percent")
             cr5 = (win_by_id.get("code-review-5h") or {}).get("remaining_percent")
             fh_val = round(float(fh), 2) if isinstance(fh, (int, float)) else None
             wk_val = round(float(wk), 2) if isinstance(wk, (int, float)) else None
@@ -160,6 +161,9 @@ def build_quota_summary(
                     "five_hour_pct": fh_val,
                     "weekly_pct": wk_val,
                     "code_review_5h_pct": cr5_val,
+                    "long_window": long_window.get("id"),
+                    "reset_5h_in_min": _minutes_until((win_by_id.get("five-hour") or {}).get("reset_at_ms"), now_ms),
+                    "reset_week_in_min": _minutes_until(long_window.get("reset_at_ms"), now_ms),
                     "cooldown_count": cooldown_count,
                     "blocked": not healthy,
                 }
@@ -248,6 +252,9 @@ def build_quota_summary(
             "any_available": len(cx_healthy) > 0,
             "best_5h_pct": best_cx["five_hour_pct"] if best_cx else None,
             "best_week_pct": best_cx["weekly_pct"] if best_cx else None,
+            "reset_5h_in_min": best_cx["reset_5h_in_min"] if best_cx else None,
+            "reset_week_in_min": best_cx["reset_week_in_min"] if best_cx else None,
+            "long_window": best_cx["long_window"] if best_cx else None,
             "best_code_review_5h_pct": best_cx["code_review_5h_pct"] if best_cx else None,
             "best_bottleneck_pct": round(
                 _bottleneck(best_cx, ("five_hour_pct", "weekly_pct")), 2

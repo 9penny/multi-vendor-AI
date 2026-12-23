@@ -1,0 +1,8 @@
+[Unit]
+Description=Sample mvai subscription usage
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/mvai quota --quiet
+UMask=0077
+TimeoutStartSec=60

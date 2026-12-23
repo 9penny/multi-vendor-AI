@@ -1,14 +1,17 @@
 from __future__ import annotations
 
 import argparse
-from concurrent.futures import ThreadPoolExecutor
 import dataclasses
 import json
 import os
+import sqlite3
+import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
+from mvai import routing, workers
 from mvai.claude_bridge import dispatch_claude_ui
 from mvai.config import (
     DEFAULT_CODING_MODEL,
@@ -43,37 +46,33 @@ def _print_json(data: dict[str, Any]) -> None:
 
 
 def _fetch_doctor_and_quota_sources(has_q_tok: bool) -> tuple[dict[str, Any] | None, str, dict[str, Any] | None]:
-    """Fetch remote cpa-quota summary and (unless account-pinned) local `agy usage --json` in parallel."""
-    use_local_ag = not bool(os.getenv("MVAI_ANTIGRAVITY_ACCOUNT", "").strip())
-
-    def _safe_cpa() -> tuple[dict[str, Any] | None, str]:
-        if not has_q_tok:
-            return None, ""
+    """Prefer live CPA data. Never override a pinned, blocked or low account."""
+    summary, error = None, ""
+    if has_q_tok:
         try:
-            return fetch_quota_summary(), ""
+            summary = fetch_quota_summary()
         except Exception as exc:
-            return None, str(exc)
-
-    def _safe_local_ag() -> dict[str, Any] | None:
-        if not use_local_ag:
-            return None
-        return fetch_local_antigravity_quota()
-
-    if has_q_tok and use_local_ag:
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            cpa_fut = pool.submit(_safe_cpa)
-            ag_fut = pool.submit(_safe_local_ag)
-            cpa_sum, cpa_err = cpa_fut.result()
-            local_ag = ag_fut.result()
-        return cpa_sum, cpa_err, local_ag
-
-    cpa_sum, cpa_err = _safe_cpa()
-    local_ag = _safe_local_ag()
-    return cpa_sum, cpa_err, local_ag
+            error = str(exc)
+    if os.getenv("MVAI_ANTIGRAVITY_ACCOUNT", "").strip():
+        return summary, error, None
+    if summary and not summary.get("cached_only"):
+        ag = summary.get("antigravity") or {}
+        gemini = routing.budgets(summary, False)["gemini"]
+        # A missing Claude entry must not override a valid Gemini quota,
+        # especially a low balance or an explicitly blocked account.
+        known = [pct for pct, _ in gemini.windows().values() if pct is not None]
+        if isinstance(ag, dict) and ag.get("gemini") and (
+            gemini.blocked or len(known) == 2 or any(pct <= 10 for pct in known)
+            or (known and (ag.get("claude_gpt") or {}).get("account_count", 0))
+        ):
+            return summary, error, None
+    return summary, error, fetch_local_antigravity_quota()
 
 
 def cmd_doctor(_args: argparse.Namespace) -> int:
     cfg_dir = get_config_dir()
+    codex = resolve_codex_bin()
+    signed_in = workers.chatgpt_login(codex)
     agy_bin = resolve_agy_bin()
     has_q_tok = bool(load_quota_token())
     has_gpt_key = bool(load_gpt_api_key())
@@ -92,7 +91,12 @@ def cmd_doctor(_args: argparse.Namespace) -> int:
     gpt_gate = dataclasses.asdict(evaluate_gpt_gate(has_api_key=has_gpt_key))
 
     report = {
-        "ok": bool(has_gpt_key and (quota_ok or local_ag is not None)),
+        "ok": bool((signed_in or has_gpt_key) and (quota_ok or local_ag is not None)),
+        "codex_bin": codex,
+        "codex_chatgpt_login": signed_in,
+        "default_vendors": {"code": "auto", "review": "gpt", "critique": "gpt"},
+        "codex_quota_present": bool((cpa_sum or {}).get("codex")),
+        "gemini_model": workers.worker_model("gemini", None),
         "config_dir": str(cfg_dir),
         "quota_endpoint": get_quota_url(),
         "quota_token_present": has_q_tok,
@@ -119,41 +123,69 @@ def cmd_doctor(_args: argparse.Namespace) -> int:
     return 0 if report["ok"] else 1
 
 
-def cmd_quota(_args: argparse.Namespace) -> int:
-    has_q_tok = bool(load_quota_token())
-    has_gpt_key = bool(load_gpt_api_key())
-    cpa_sum, cpa_err, local_ag = _fetch_doctor_and_quota_sources(has_q_tok)
-
-    if cpa_sum is None and local_ag is None:
-        if cpa_err:
-            raise RuntimeError(cpa_err)
-        cpa_sum = fetch_quota_summary()
-
-    merged: dict[str, Any] = dict(cpa_sum) if isinstance(cpa_sum, dict) else {}
-    ag_source = "cpa-quota"
-    if local_ag is not None:
-        merged["antigravity"] = local_ag
-        ag_source = "agy-cli"
-
-    c_gate = evaluate_claude_gate(merged)
-    g_gate = evaluate_gpt_gate(has_api_key=has_gpt_key)
-
-    ag = merged.get("antigravity") or {}
-    out: dict[str, Any] = {
-        "ok": True,
-        "cached_only": bool(merged.get("cached_only", False)) if ag_source == "cpa-quota" else False,
-        "antigravity_source": ag_source,
-        "gemini": {
-            "5h_pct": (ag.get("gemini") or {}).get("best_5h_pct"),
-            "week_pct": (ag.get("gemini") or {}).get("best_week_pct"),
-        },
-        "claude_opus_gate": dataclasses.asdict(c_gate),
-        "gpt_api_gate": dataclasses.asdict(g_gate),
+def _sample(before=None, vendor=None, task=None):
+    cpa, error, local = _fetch_doctor_and_quota_sources(bool(load_quota_token()))
+    merged = dict(cpa or {})
+    if local is not None:
+        merged["antigravity"] = local
+    now = time.time()
+    ag_summary = {"antigravity": local} if local is not None else merged
+    gate = evaluate_claude_gate(ag_summary)
+    current = routing.budgets(merged, local is not None)
+    snapshot = routing.Snapshot(now, current, ag_summary)
+    out = {
+        "ok": cpa is not None or local is not None,
+        "cached_only": bool(merged.get("cached_only")) and local is None,
+        "antigravity_source": "agy-cli" if local is not None else "cpa-quota",
+        "gemini_reset_5h_in_min": current["gemini"].reset_five,
+        "gemini_reset_week_in_min": current["gemini"].reset_week,
+        "gemini": {"5h_pct": current["gemini"].five, "week_pct": current["gemini"].week},
+        "codex": current["gpt"].public(),
+        "claude_opus_gate": dataclasses.asdict(gate),
+        "observed_at": int(now),
     }
-    if cpa_err:
-        out["cpa_error"] = cpa_err
-    _print_json(out)
-    return 0
+    if error:
+        out["cpa_error"] = error
+    elif cpa is None:
+        out["cpa_error"] = "Missing CPA quota token."
+    try:
+        out["usage"] = routing.measure(snapshot, before, vendor, task)
+    except (OSError, sqlite3.Error) as exc:
+        out["usage"] = {}
+        out["history_error"] = str(exc)
+    out["routing"] = routing.recommend(current, out["usage"], gate)
+    return out, snapshot
+
+
+def cmd_quota(args: argparse.Namespace) -> int:
+    out, _ = _sample()
+    if not args.quiet:
+        out["gpt_api_gate"] = dataclasses.asdict(evaluate_gpt_gate(has_api_key=bool(load_gpt_api_key())))
+        _print_json(out)
+    return 0 if out["ok"] and not (args.quiet and "history_error" in out) else 1
+
+
+def _select(args):
+    if args.vendor == "api":
+        return "api", None
+    report, snapshot = _sample()
+    route = report["routing"]
+    vendor = args.vendor
+    if vendor == "auto":
+        if args.cmd == "code":
+            vendor = route["code"]
+        else:
+            vendor = "gemini" if args.author == "gpt" else "gpt"
+            if route["states"][vendor] not in ("ready", "conserve"):
+                vendor = None
+        if not vendor:
+            raise RuntimeError("No eligible subscription. Inspect mvai quota or select --vendor explicitly.")
+    return vendor, snapshot
+
+
+def _finish_task(vendor, before, task):
+    if before:
+        _sample(before, vendor, task)
 
 
 def cmd_arm(_args: argparse.Namespace) -> int:
@@ -198,7 +230,9 @@ def cmd_status(args: argparse.Namespace) -> int:
 def cmd_review(args: argparse.Namespace) -> int:
     repo_dir = Path(args.repo).resolve()
     store = ReceiptStore(get_cache_dir())
+    vendor, before = _select(args)
     res = run_gpt_review(
+        vendor=vendor,
         repo_dir=repo_dir,
         store=store,
         base_ref=args.base,
@@ -210,6 +244,8 @@ def cmd_review(args: argparse.Namespace) -> int:
         reset_rounds=args.reset_rounds,
         model=args.model,
     )
+    if res.get("channel_used") != "none":
+        _finish_task(vendor, before, "review")
     _print_json(res)
     if res.get("verdict") == "BLOCK":
         return 2
@@ -223,6 +259,19 @@ def cmd_code(args: argparse.Namespace) -> int:
     if not repo.is_dir():
         print(f"mvai code: workspace directory does not exist: {repo}", file=sys.stderr)
         return 1
+    vendor, before = _select(args)
+    if not args.effort:
+        suffix = (args.model or "").rsplit("-", 1)[-1]
+        args.effort = suffix if vendor == "gemini" and suffix in ("low", "medium", "high", "xhigh") else "high"
+    if vendor != "api":
+        prompt = sys.stdin.read()
+        if not prompt.strip():
+            raise ValueError("Empty coding task on stdin.")
+        print(f"mvai code: {vendor}", file=sys.stderr)
+        result = workers.code(vendor, repo, prompt, args.model, args.effort)
+        _finish_task(vendor, before, "code")
+        print(result)
+        return 0
     key = load_gpt_api_key()
     if not key:
         print("mvai code: configure gpt_api.key or MVAI_GPT_API_KEY", file=sys.stderr)
@@ -232,7 +281,8 @@ def cmd_code(args: argparse.Namespace) -> int:
         print("mvai code: install Codex CLI or set MVAI_CODEX_BIN to its absolute path", file=sys.stderr)
         return 1
     argv = [
-        codex, "exec", "--cd", str(repo), "--sandbox", "workspace-write", "--model", args.model,
+        codex, "exec", "--cd", str(repo), "--sandbox", "workspace-write",
+        "--model", workers.worker_model("api", args.model) or DEFAULT_CODING_MODEL,
         "-c", f'model_reasoning_effort="{args.effort}"',
         "-c", 'model_provider="mvai"',
         "-c", 'model_providers.mvai.name="MVAI"',
@@ -260,12 +310,15 @@ def cmd_critique(args: argparse.Namespace) -> int:
     if not plan_text.strip():
         raise SystemExit("mvai critique: empty plan input.")
 
+    vendor, before = _select(args)
     res = run_gpt_critique(
+        vendor=vendor,
         plan_text=plan_text,
         repo_dir=repo_dir,
         effort=args.effort,
         model=args.model,
     )
+    _finish_task(vendor, before, "critique")
     _print_json(res)
     return 0
 
@@ -277,7 +330,9 @@ def cmd_claude_ui(args: argparse.Namespace) -> int:
     if not prompt_text.strip():
         raise SystemExit("mvai claude-ui: empty prompt.")
 
+    _, before = _sample()
     res = dispatch_claude_ui(
+        quota_summary=before.ag_summary,
         prompt=prompt_text,
         mode=args.mode,
         context_files=args.files or [],
@@ -287,6 +342,8 @@ def cmd_claude_ui(args: argparse.Namespace) -> int:
         wait=not args.no_wait,
         timeout_sec=args.timeout,
     )
+    if res.status == "OK":
+        _finish_task("claude", before, args.mode)
     _print_json(dataclasses.asdict(res))
     if res.status == "QUOTA_CONFIRM_REQUIRED":
         return EXIT_QUOTA_CONFIRM
@@ -317,7 +374,7 @@ def cmd_hook_pre_tool(_args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="mvai",
-        description="Multi-Vendor AI Orchestrator (Gemini Orchestrator + Claude UI Specialist + GPT API Gatekeeper)",
+        description="Quota-aware GPT, Gemini and Claude orchestration",
     )
     sub = p.add_subparsers(dest="cmd", required=True)
 
@@ -336,19 +393,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_st.set_defaults(func=cmd_status)
 
     p_quota = sub.add_parser("quota", help="Query real-time quota status and 10%% gate decisions")
+    p_quota.add_argument("--quiet", action="store_true", help="Record quota history without printing account status")
     p_quota.set_defaults(func=cmd_quota)
 
-    p_code = sub.add_parser("code", help="Implement a coding task from stdin using Codex CLI and the GPT API")
+    p_code = sub.add_parser("code", help="Dispatch a coding task from stdin according to subscription budgets")
     p_code.add_argument("--repo", default=".", help="Target Git workspace (default: current directory)")
-    p_code.add_argument("--model", default=DEFAULT_CODING_MODEL, help="Coding model (default: %(default)s)")
-    p_code.add_argument("--effort", choices=["low", "medium", "high"], default="high")
+    p_code.add_argument("--model", help="Override the chosen worker model")
+    p_code.add_argument("--effort", choices=["low", "medium", "high"])
     p_code.set_defaults(func=cmd_code)
 
-    p_rev = sub.add_parser("review", help="Run adversarial GPT API code review with 2-round circuit breaker")
+    p_rev = sub.add_parser("review", help="Review code via GPT (commit receipt) or Gemini (advisory)")
     p_rev.add_argument("--repo", default=".", help="Target Git repository root (default: current directory)")
     p_rev.add_argument("--base", default=None, help="Optional base branch/ref to diff against")
     p_rev.add_argument("--staged", action="store_true", help="Audit staged index (`git diff --cached`) specifically")
-    p_rev.add_argument("--model", default=None, help=f"Override GPT model ID (default: {DEFAULT_REVIEW_MODEL})")
+    p_rev.add_argument("--model", default=None, help=f"Worker model override (API default: {DEFAULT_REVIEW_MODEL})")
     p_rev.add_argument("--effort", choices=["auto", "low", "medium", "high", "xhigh"], default=None)
     p_rev.add_argument("--escalate", action="store_true", help="Force high reasoning effort")
     p_rev.add_argument("--task", help="Review task ID. Reuse the ID returned by a blocked review after editing.")
@@ -356,13 +414,21 @@ def build_parser() -> argparse.ArgumentParser:
     p_rev.add_argument("--focus", default="", help="Extra domain focus instructions for the auditor")
     p_rev.set_defaults(func=cmd_review)
 
-    p_crit = sub.add_parser("critique", help="Run GPT API architecture / plan critique prior to coding")
+    p_crit = sub.add_parser("critique", help="Review architecture or a plan before coding")
     p_crit.add_argument("--repo", default=".", help="Workspace directory context")
     p_crit.add_argument("--file", default=None, help="Markdown/text file containing the proposed plan")
     p_crit.add_argument("--prompt", default=None, help="Inline plan text to critique")
-    p_crit.add_argument("--model", default=None, help=f"Override GPT model ID (default: {DEFAULT_CRITIQUE_MODEL})")
+    p_crit.add_argument("--model", default=None, help=f"Worker model override (API default: {DEFAULT_CRITIQUE_MODEL})")
     p_crit.add_argument("--effort", choices=["low", "medium", "high", "xhigh"], default=None)
     p_crit.set_defaults(func=cmd_critique)
+
+    for command in (p_code, p_rev, p_crit):
+        command.add_argument("--vendor", choices=["auto", "gpt", "gemini", "api"],
+                             default="auto" if command is p_code else "gpt",
+                             help="Subscription or explicit API (default: %(default)s)")
+        if command is not p_code:
+            command.add_argument("--author", choices=["gpt", "gemini"], default="gpt",
+                                 help="Author for --vendor auto (default: gpt)")
 
     p_cl = sub.add_parser("claude-ui", help="Dispatch distilled frontend/aesthetic task to Claude Opus 5.5 (10%% quota gated)")
     p_cl.add_argument(
@@ -401,7 +467,11 @@ def main(argv: list[str] | None = None) -> int:
     _ensure_utf8_stdio()
     parser = build_parser()
     args = parser.parse_args(argv)
-    return int(args.func(args))
+    try:
+        return int(args.func(args))
+    except (ValueError, RuntimeError, OSError, sqlite3.Error, subprocess.TimeoutExpired) as exc:
+        print(f"mvai {args.cmd}: {exc}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

@@ -18,7 +18,7 @@ def get_cache_dir() -> Path:
 
 
 def get_quota_url() -> str:
-    return os.getenv("MVAI_QUOTA_URL", "https://api.ur-zon.com/cpa-quota/api/summary")
+    return os.getenv("MVAI_QUOTA_URL", "https://api.wenvel.com/cpa-quota/api/summary")
 
 
 def get_gpt_api_base() -> str:

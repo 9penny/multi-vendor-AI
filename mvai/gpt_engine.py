@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, BinaryIO
 
+from mvai import workers
 from mvai.config import (
     DEFAULT_CRITIQUE_MODEL,
     get_gpt_api_base,
@@ -159,6 +160,8 @@ def profile_git_diff(
     max_diff_chars: int = 120_000,
 ) -> DiffProfile:
     """Compute deterministic diff hash, file counts, line churn, and sensitivity flags."""
+    if base_ref and (base_ref.startswith("-") or ".." in base_ref or ":" in base_ref):
+        raise ValueError("Invalid Git base ref.")
     if base_ref:
         diff_cmd = ["git", "diff", "--no-color", "--no-ext-diff", "--binary", f"{base_ref}...HEAD"]
         names_cmd = ["git", "diff", "--no-color", "-z", "--name-only", f"{base_ref}...HEAD"]
@@ -408,6 +411,21 @@ def _invoke_gpt_api_structured(
     return _parse_json_object(content, api_base)
 
 
+def _assessment(vendor, repo, instructions, payload, schema, api_key, effort, model):
+    if vendor == "api":
+        key = api_key if api_key is not None else load_gpt_api_key()
+        if not key:
+            raise RuntimeError("Missing GPT API key. Configure MVAI_GPT_API_KEY.")
+        return _invoke_gpt_api_structured(system_prompt=instructions, user_prompt=payload, schema=schema,
+                                          api_key=key, effort=effort, model=model)
+    raw = workers.assess(vendor, repo, instructions, payload, schema, model, effort)
+    return _parse_json_object(raw, vendor)
+
+
+def _channel(vendor):
+    return {"api": "wenvel-api", "gpt": "codex-chatgpt", "gemini": "agy-cli"}[vendor]
+
+
 def run_gpt_review(
     repo_dir: Path,
     store: ReceiptStore,
@@ -420,7 +438,9 @@ def run_gpt_review(
     model: str | None = None,
     task_id: str | None = None,
     reset_rounds: bool = False,
+    vendor: str = "api",
 ) -> dict[str, Any]:
+    chosen_model = (model or get_gpt_model()).strip() if vendor == "api" else workers.worker_model(vendor, model)
     profile = profile_git_diff(repo_dir, base_ref=base_ref, staged_only=staged_only)
     if profile.total_files == 0:
         return {
@@ -429,47 +449,37 @@ def run_gpt_review(
             "summary": "No uncommitted or target diff changes found.",
             "findings": [],
             "round": 0,
-            "model": (model or get_gpt_model()).strip(),
+            "model": chosen_model,
             "effort": "none",
             "channel_used": "none",
             "context_sources": [],
         }
 
-    resolved_key = api_key if api_key is not None else load_gpt_api_key()
-    if not resolved_key:
-        raise RuntimeError(
-            "Missing GPT API key. Save your api.wenvel.com key to ~/.config/mvai/gpt_api.key "
-            "(or ~/.config/mvai/wenvel_api.key) or set MVAI_GPT_API_KEY."
-        )
-
     effort = choose_reasoning_effort(profile, escalate=escalate, requested=requested_effort)
-    chosen_model = (model or get_gpt_model()).strip()
+    if vendor == "gemini":
+        chosen_model = workers.worker_model(vendor, model, effort)
     source_mode = "head" if base_ref else ("index" if staged_only else "worktree")
     ctx_bundle = collect_review_context(repo_dir, profile.files, source_mode=source_mode)
     prompt = _build_adversarial_review_prompt(extra_focus=extra_focus)
     user_payload = _format_review_data_payload(profile, ctx_bundle.text, fenced_diff=True)
 
-    raw_res = _invoke_gpt_api_structured(
-        system_prompt=prompt,
-        user_prompt=user_payload,
-        schema=REVIEW_JSON_SCHEMA,
-        api_key=resolved_key,
-        effort=effort,
-        model=chosen_model,
-    )
+    raw_res = _assessment(vendor, repo_dir, prompt, user_payload, REVIEW_JSON_SCHEMA,
+                          api_key, effort, chosen_model)
     result_obj = _validate_review_payload(raw_res)
 
     findings = result_obj["findings"]
-    # Pure HTTP API cannot inspect unseen chunks when diff exceeds prompt budget
-    can_approve = not profile.truncated
-    receipt = store.record_review(
-        repo_dir,
-        diff_hash=profile.diff_hash,
-        findings=findings,
-        approve_allowed=can_approve,
-        task_id=task_id,
-        reset_rounds=reset_rounds,
-    )
+    # An independent Gemini opinion must never grant or replace a GPT commit receipt.
+    if vendor == "gemini":
+        blocking = sum(item["severity"] in ("P0", "P1") for item in findings)
+        verdict = "BLOCK" if blocking else ("PASS_WITH_NITS" if findings else "PASS")
+        receipt = {"verdict": "INCOMPLETE_TRUNCATED_DIFF" if profile.truncated else verdict,
+                   "round": 0, "task_id": task_id, "blocking_count": blocking,
+                   "nit_count": len(findings)-blocking}
+    else:
+        receipt = store.record_review(
+            repo_dir, diff_hash=profile.diff_hash, findings=findings, approve_allowed=not profile.truncated,
+            task_id=task_id, reset_rounds=reset_rounds,
+        )
 
     return {
         "status": "OK",
@@ -478,8 +488,8 @@ def run_gpt_review(
         "task_id": receipt["task_id"],
         "model": chosen_model,
         "effort": effort,
-        "channel_used": "wenvel-api",
-        "api_base": get_gpt_api_base(),
+        "channel_used": _channel(vendor),
+        "api_base": get_gpt_api_base() if vendor == "api" else None,
         "context_sources": ctx_bundle.sources,
         "diff_hash": profile.diff_hash[:12],
         "files_reviewed": list(profile.files),
@@ -496,16 +506,11 @@ def run_gpt_critique(
     effort: str | None = None,
     api_key: str | None = None,
     model: str | None = None,
+    vendor: str = "api",
 ) -> dict[str, Any]:
-    resolved_key = api_key if api_key is not None else load_gpt_api_key()
-    if not resolved_key:
-        raise RuntimeError(
-            "Missing GPT API key. Save your api.wenvel.com key to ~/.config/mvai/gpt_api.key "
-            "(or ~/.config/mvai/wenvel_api.key) or set MVAI_GPT_API_KEY."
-        )
-
     eff = choose_reasoning_effort(requested=effort)
-    chosen_model = (model or get_gpt_model(DEFAULT_CRITIQUE_MODEL)).strip()
+    chosen_model = ((model or get_gpt_model(DEFAULT_CRITIQUE_MODEL)).strip() if vendor == "api"
+                    else workers.worker_model(vendor, model, eff))
 
     ctx_bundle = collect_critique_context(repo_dir, plan_text)
     if ctx_bundle.text:
@@ -526,19 +531,12 @@ def run_gpt_critique(
     )
 
     out = _validate_critique_payload(
-        _invoke_gpt_api_structured(
-            system_prompt=sys_prompt,
-            user_prompt=enriched_plan,
-            schema=CRITIQUE_JSON_SCHEMA,
-            api_key=resolved_key,
-            effort=eff,
-            model=chosen_model,
-        )
+        _assessment(vendor, repo_dir, sys_prompt, enriched_plan, CRITIQUE_JSON_SCHEMA, api_key, eff, chosen_model)
     )
     return {
         "status": "OK",
-        "channel_used": "wenvel-api",
-        "api_base": get_gpt_api_base(),
+        "channel_used": _channel(vendor),
+        "api_base": get_gpt_api_base() if vendor == "api" else None,
         "model": chosen_model,
         "effort": eff,
         "context_sources": ctx_bundle.sources,

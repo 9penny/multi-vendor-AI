@@ -1,78 +1,42 @@
 ---
 name: multi-vendor
 description: >-
-  Explicit opt-in multi-vendor orchestration (Gemini + Claude Opus 5.5 UI + GPT/Codex
-  review via `mvai`). ONLY activate when the user explicitly asks for `mvai` / 多模型协同,
-  asks Claude to design or polish frontend UI, or asks GPT / Codex to critique a plan or
-  review code. Do NOT activate on ordinary or simple single-model instructions.
+  Explicit opt-in GPT, Gemini and Claude Opus collaboration via mvai.
+  Use when the user requests mvai, cross-model work, another model's critique or review,
+  or Claude frontend design. Keep ordinary single-model work in the main session.
 ---
 
-# Multi-Vendor AI Orchestration (`mvai`)
+# Multi-vendor orchestration
 
-> **Activation Boundary (Strict Opt-In)**: Gemini can dispatch routine coding through `mvai code` and verify its work without activating this skill. Invoke extra vendor and review subcommands for the specific vendor(s) requested—or run `mvai arm` at the start of a full multi-vendor task so the pre-commit review receipt gate is armed for this conversation.
+Default to Codex as the owner of requirements, implementation, tests and delivery. Gemini can also own a session. Keep routine tasks in the current session. Do not start another worker for a simple request or call a model just to discuss the workflow.
 
-Coordinate three model families according to capability and quota economics (**Gemini abundant > GPT/Codex sufficient > Claude Opus 5.5 scarce**):
+## Selecting a worker
 
-| Vendor | Role | Tool / Entrypoint | Quota Rule |
-| :--- | :--- | :--- | :--- |
-| **Gemini (Main Session)** | Own requirements, delegate implementation to GPT, and verify the result | Current session + `invoke_subagent` (`pro`/`flash`) | Default workhorse |
-| **Claude Opus 5.5** | Frontend Design Director (`DESIGN.md` + hero exemplar) & bespoke UI component specialist | `mvai claude-ui` (or `/swarm` pinned worker on huge greenfield frontends) | Silent when both `5h > 10%` & `weekly > 10%`; **stop and ask Joey** if exit `20` (`<= 10%`) |
-| **GPT coding worker (`gpt-6.3-astra`)** | Implement and test Gemini's task | `mvai code --repo /abs/repo < task.md` (Codex CLI, high effort) | MVAI GPT API key |
-| **GPT code reviewer (`gpt-6.3-astra`)** | Review code diffs | `mvai review` (high effort) | MVAI GPT API key |
-| **GPT plan reviewer (`gpt-6.3-astra`)** | Critique proposed designs | `mvai critique` (high effort) | MVAI GPT API key |
+Use the user's chosen vendor. For explicit Gemini assignments, dispatch directly from the main session. Avoid launching GPT agents solely to relay prompts or poll Gemini. For mixed-vendor decisions inspect `mvai quota` first. CPA is the primary source. Subscription percentages refer to different budgets. Missing values are unknown. Use `mvai doctor` to check logins if needed. Use the paid Wenvel API only when explicitly requested with `--vendor api`.
 
-Give GPT the expected behavior, constraints, and acceptance check. Request a detailed plan when there is a design tradeoff. Gemini verifies the result against the original request using a regression test, real CLI output, or a screenshot.
+### Synchronous work
 
-## 1. Frontend Aesthetic Workflow (`DESIGN.md` Anchor Pattern)
+- When the current session can perform the work itself, do so. For delegated implementation use `mvai code --repo /abs/repo < task.md` for budget-based selection or specify `--vendor gpt` or `--vendor gemini`. Avoid dispatching back to the same family for independent verification. Provide the expected behavior, constraints and acceptance test over stdin.
+- For a complex design needing a second opinion, run `mvai critique --vendor auto --author gpt --repo /abs/repo --file plan.md` when GPT authored the plan. Pass `--author gemini` for the reverse. Evaluate the findings against the actual requirements.
+- For independent review, run `mvai review --vendor auto --author gpt --staged --repo /abs/repo` or set the actual author to `gemini`. Use the staged form only for staged changes. Respect the selected vendor if the user names a reviewer. Verify concrete defects locally and rerun acceptance checks.
+- When requested, investigate difficult bugs independently using the same reproduction and logs. Compare hypotheses by experiment. Avoid concurrent writes to overlapping files.
 
-Never waste Claude Opus 5.5 quota on repository crawling, CRUD wiring, or repetitive forms:
+Respect session choices. Only when the user explicitly enabled repository context tools, use the authorized `context-session mvai` wrapper with the same session key if applicable. Never turn them on implicitly.
 
-1. **Distill Context First (Gemini)**: Identify exact target file paths, data props, and existing CSS/Tailwind setup yourself.
-2. **Anchor Phase (New UI / Redesign — 1st call)**:
-   - If the project has no `DESIGN.md`, run `mvai claude-ui --mode anchor` referencing the structure in [design-md-template.md](./references/design-md-template.md) so Claude creates root `DESIGN.md` + 1–2 canonical reference components:
-     ```bash
-     mvai claude-ui --mode anchor --workspace /abs/repo \
-       --files package.json src/app/globals.css src/app/page.tsx \
-       --prompt "Establish DESIGN.md and craft the hero dashboard view for ..."
-     ```
-3. **Scale Phase**: Gemini hands the design and reference component to the GPT implementer and checks the resulting pages against them.
-4. **Polish Phase (Targeted bespoke UI)**: Only invoke `mvai claude-ui --mode polish --files <target.tsx> --prompt "..."` when a specific component needs elevated visual/motion craft.
-5. **Quota Hold (`exit 20`)**: If `mvai claude-ui` exits `20` (`QUOTA_CONFIRM_REQUIRED`), report the remaining `5h` / `weekly` percentages to Joey and ask whether to proceed (`--confirm-low-quota`) or implement in Gemini following `DESIGN.md`.
+## Claude Opus
 
-## 2. GPT Architecture Critique (Pre-Implementation Gate)
+Reserve Claude for high-value UI work. Distill the exact paths, design goals, data props and styling conventions first.
 
-Before implementing a complex multi-module architecture, stateful concurrency flow, or security-sensitive refactor, ask GPT for a second opinion:
+1. For a new visual direction, run `mvai claude-ui --mode anchor --workspace /abs/repo --files package.json src/app/globals.css src/app/page.tsx --prompt-file brief.md`. Request root `DESIGN.md` and one or two canonical components. See [design template](./references/design-md-template.md).
+2. Implement the remaining pages in the main session using the reference. Check screenshots and behavior. If explicitly needed, use `--mode polish` for scoped refinements or `--mode review` for visual feedback.
+3. On exit 20, stop Claude dispatch. Report the 5-hour and weekly balances and ask whether to continue or use the existing design. Only add `--confirm-low-quota` with explicit approval. Outside Antigravity, use synchronous mode.
 
-```bash
-mvai critique --repo /abs/repo --file /path/to/plan.md
-# or inline:
-mvai critique --repo /abs/repo --prompt "Proposed architecture: ..."
-```
+## Optional commit gate
 
-Incorporate valid `P0`/`P1` risk mitigations and simplifications before writing code. Respect local session choices. When ~/.local/bin/context-session is available and the user enabled index tools for this conversation, run the requested critique, review or claude-ui via `~/.local/bin/context-session mvai ...` with the same session key, if any. Never enable indexes implicitly.
+Leave the gate off for ordinary single requests. For an explicitly requested full workflow with the Antigravity hook active, run `mvai arm` at the start of the conversation. A repository may also enforce review with `.mvai-enforce`. Check `mvai status` if needed. Codex sessions without the hook can request reviews manually.
 
-## 3. Review and the optional commit gate
+When armed, sensitive changes, changes to at least two code files or changes with at least 40 lines require a matching GPT receipt. Stage the intended changes and run `mvai review --staged --repo /abs/repo` before committing. The default uses Codex with ChatGPT login. A Gemini review is advisory and cannot satisfy this gate. A GPT receipt for GPT-authored changes does not count as an independent model family.
 
-When independent review is requested, choose a different model family from the implementer. An armed gate requires a GPT receipt for non-trivial changes even when GPT wrote the code. Gemini verifies GPT-authored changes against the acceptance criteria. The following commit rules apply when the session or repository enforces the gate.
-
-- **Fast Path (Skip Review)**: Non-sensitive changes with zero code files, or one code file and fewer than 40 changed lines.
-- **Mandatory Review Gate**: Stage your changes (`git add`) and run before committing whenever `>= 2` code files change, `>= 40` lines change, or sensitive paths (`auth`, `token`, `quota`, `ssh`, `ufw`, `sql`, `compose`, `security`) are touched:
-  ```bash
-  git add <files>
-  mvai review --staged --repo /abs/repo
-  git commit -m "..."
-  ```
-  *(Uses `https://api.wenvel.com/v1` with model `gpt-6.3-astra` and default `reasoning_effort=high`; overridable via `--model` / `--effort` or `MVAI_GPT_MODEL` / `MVAI_GPT_REASONING_EFFORT`.)*
-- **Remediation & 2-Round Circuit Breaker**:
-  - `PASS` / `PASS_WITH_NITS`: Receipt is automatically stamped for the current diff (`P2` nits are optional; do not churn unnecessarily).
-  - `BLOCK` (exit `2`): Fix genuine `P0`/`P1` defects, re-run tests, stage the fix, and run `mvai review --staged --task <task_id>` with the ID returned by the first review. Start unrelated work with a fresh task.
-  - `ESCALATE_TO_HUMAN` (after 2 rounds): **Stop modifying code immediately** and present the remaining disagreement concisely to Joey for final judgment.
-
-## 4. Diagnostics & Quota Check
-
-Check live vendor health and remaining percentages anytime via:
-
-```bash
-mvai quota
-mvai doctor
-```
+- `PASS` or `PASS_WITH_NITS` approves the exact GPT-reviewed snapshot. P2 nits are optional.
+- On `BLOCK`, address verified P0/P1 findings, rerun tests, stage fixes and reuse the first task ID with `mvai review --staged --task <task_id>`. Use a new task for unrelated work.
+- On `INCOMPLETE_TRUNCATED_DIFF`, the snapshot has no approval. On `ESCALATE_TO_HUMAN` after two rounds, stop editing and present the disagreement to the user.

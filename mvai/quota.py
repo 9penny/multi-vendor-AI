@@ -323,6 +323,8 @@ def evaluate_claude_gate(
         blocked = bool(cg.get("blocked")) or not bool(cg.get("any_available", False))
 
     low_reasons: list[str] = []
+    if summary.get("cached_only"):
+        low_reasons.append("Only cached Claude quota is available")
     if blocked:
         low_reasons.append("Claude/GPT quota is unavailable or exhausted")
     for name, value in (("5h", fh_val), ("weekly", wk_val)):

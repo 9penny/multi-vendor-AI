@@ -384,7 +384,7 @@ class QuotaPolicyTests(unittest.TestCase):
         ), patch("mvai.cli.fetch_quota_summary", return_value=stale_cpa), patch(
             "mvai.cli.fetch_local_antigravity_quota", return_value=local_ag
         ):
-            with redirect_stdout(buf):
+            with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"MVAI_CACHE_DIR": tmp}), redirect_stdout(buf):
                 rc = cli_main(["quota"])
         self.assertEqual(rc, 0)
         out = json.loads(buf.getvalue())
@@ -935,6 +935,8 @@ class ClaudeBridgeAndGptFailoverTests(unittest.TestCase):
                 "ANTIGRAVITY_CONVERSATION_ID": "conv-single-point",
             }
             with patch.dict(os.environ, env, clear=False), patch(
+                "mvai.cli._fetch_doctor_and_quota_sources", return_value=(_sample_summary(), "", None)
+            ), patch(
                 "mvai.cli.run_gpt_critique",
                 return_value={"status": "OK", "verdict": "SOUND", "summary": "ok", "risks": [], "simplifications": []},
             ):

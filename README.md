@@ -1,55 +1,72 @@
 # multi-vendor-AI (`mvai`)
 
-面向 **Gemini（无限主力总控）× Claude Opus 5.5（稀缺前端视觉总监）× GPT（`gpt-6.3-astra` 编码、代码评审和方案评审）** 的跨品牌按需编排 CLI、全局 Skill 与会话级智能提交门禁。
+日常开发从 Codex 开始。主会话负责需求、取舍、集成与验收。独立调研、设计、编码和测试可直接并行派给多个 Gemini。Claude Opus 用于前端定调、标杆组件和局部精修。小任务直接在当前会话完成，只有需要分工时才派发。
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/architecture.svg">
-  <source media="(prefers-color-scheme: light)" srcset="assets/architecture-light.svg">
-  <img alt="mvai 跨品牌多模型按需编排架构图" src="assets/architecture.svg" width="100%">
-</picture>
-
-## 1. 日常使用方式（默认零打扰 · 显式按需点名）
-
-日常开发由 **Gemini 调度 GPT 实现，Gemini 验收**。Gemini 把预期行为、必须保留的约束和验收方法通过标准输入交给 `mvai code --repo <目标仓库>`。该命令启动 Codex CLI，通过 MVAI 配置的 GPT API 使用 `gpt-6.3-astra` 和 `high` 推理强度。GPT 交回改动和运行证据，例如修复前后同一用例的结果、CLI 实际输出或关键页面截图。Gemini 对照原始需求验收。
-
-`mvai` 按需提供额外评审、Claude 专项工作和提交门禁。需要跨模型二审时，根据实际作者选择另一模型。门禁启用后，非平凡改动仍须取得匹配暂存区的 GPT 回执；GPT 实现后取得的 GPT 回执只说明该快照通过了 GPT 检查。
-
-| 场景 | 自然语言触发方式 | 实际执行动作 |
-| :--- | :--- | :--- |
-| **日常编码** | 正常下指令（不带暗号） | Gemini 调度 GPT 实现并验收，默认门禁放行 |
-| **按需 GPT 评审** | `“…改完让 GPT 审一下 / 跑下 review”` | 写完后运行 `mvai review --staged` |
-| **新前端定调 / 精修 UI** | `“…让 Claude 定个前端样板 / 精修下这个组件”` | 检查双窗口 `> 10%` 后派生受控 `mvai claude-ui` |
-| **写前架构二审挑刺** | `“…拟好方案先让 GPT 挑挑刺”` | 动工前运行 `mvai critique` |
-| **大工程全套重装编排** | 句尾带 `“用 mvai”` 或选 `@multi-vendor` | 锁定当前会话门禁（`mvai arm`），按需走完二审 + 视觉锚点 + 提交前必过 GPT 审查 |
-
-> 若某个高危仓库希望脱离暗号常驻强制审查，可在该仓库根目录放置空文件 `.mvai-enforce`。
-
-## 2. 核心护栏与预算契约
-
-- **Claude Opus 5.5 水位守卫**：优先直查本机已登录 Antigravity 会话的 `agy usage --json` 实时配额（未安装或显式指定 `MVAI_ANTIGRAVITY_ACCOUNT` 时回退 `https://api.ur-zon.com/cpa-quota/api/summary`），`5h > 10%` 且 `周限额 > 10%` 静默放行；任一触线返回退出码 `20` 停机征询用户。采用 **`DESIGN.md` 视觉锚点 + 标杆组件** 模式将 Claude 额度杠杆放大 5~10 倍。
-- **GPT 评审 API**：直接调用 `https://api.wenvel.com/v1/chat/completions`，代码评审和方案评审默认使用 **`gpt-6.3-astra`**，默认推理强度 **`high`**（可通过 `MVAI_GPT_API_BASE` / `MVAI_GPT_MODEL` / `MVAI_GPT_REASONING_EFFORT` 覆盖）。
-- **评审上下文**：每个会话默认关闭索引。用户明确选择后，通过 `context-session mvai ...` 将本会话允许的来源传给命令（`MVAI_REPO_CONTEXT`）。`status` 只检查已选择的来源；`MVAI_DISABLE_REPO_CONTEXT=1` 可关闭本次调用的全部索引。
-- **2 轮拉锯熔断（`ESCALATE_TO_HUMAN`）**：仅 `P0 / P1` 真缺陷阻塞合并（忽略主观 `P2`）；同一审查任务连续 2 轮仍有分歧立即停手交人类裁决，拒绝死循环或自动带病放行。
-
-## 3. CLI 速查
+## 日常用法
 
 ```bash
-mvai code --repo . < task.md                     # 把任务交给 gpt-6.3-astra 编码并运行验收检查
-mvai doctor                                     # 检查额度接口、GPT API 配置与 Antigravity 会话桥健康度
-mvai quota                                      # 查看三方实时额度与 10% 门禁判定
-mvai status --repo .                            # 查看当前会话门禁开关状态与最近一次审查回执
-mvai arm                                        # 为当前 Antigravity 会话显式开启提交审查回执锁
-mvai disarm                                     # 解除当前会话提交门禁锁（可带 --reset-repo 重置熔断）
-mvai critique --repo . --file plan.md           # 写前架构挑刺（Oracle 二审）
-mvai review --staged --repo .                   # 首审，JSON 返回 task_id
-mvai review --staged --repo . --task <task_id>  # 同一任务修复并重新暂存后复审，沿用首次 ID
+mvai doctor                                      # 检查本机登录、额度接口和 API 配置
+mvai quota                                       # 三方额度、消耗趋势与本次建议
+mvai code --repo . < task.md                     # 根据订阅额度选 GPT 或 Gemini
+mvai code --vendor gemini --repo . < task.md     # 明确交给 Gemini
+mvai critique --vendor gemini --file plan.md     # 让 Gemini 挑战 GPT 的方案
+mvai review --staged --vendor auto --author gpt  # Gemini 交叉审查
+mvai review --staged --vendor auto --author gemini  # GPT 交叉审查并记录回执
+mvai review --staged                             # 默认 GPT 订阅审查，适用于提交门禁
 mvai claude-ui --mode anchor --workspace . \
-  --files src/app/page.tsx --prompt "..."       # 10% 额度守卫下派生 Claude Opus 5.5 前端任务（支持 anchor|polish|review）
+  --files package.json src/app/page.tsx --prompt "建立 DESIGN.md 并实现首屏样板"
 ```
 
-独立任务首次审查可省略 `--task`，也可预先指定稳定的任务名。省略时以首次 diff 的完整哈希作为任务 ID；修复改变 diff 后，传回同一 ID 才会接续轮次。通过回执始终只批准审过的完整 diff。人工裁决后，可用 `review --task <task_id> --reset-rounds` 重置该任务并复审，`disarm --reset-repo <repo>` 则重置仓库内所有任务的轮次。
+`code`、`review` 和 `critique` 均支持 `--vendor auto|gpt|gemini|api`。**旧版 Wenvel API 调用需显式指定 `--vendor api`**。订阅失败时不会自动切换到付费 API，也不会将失败的编码任务自动交给另一家重做。
 
-## 4. 本机机密文件约定（均不入库，`0600`）
+- `code` 默认 `auto`。先查额度，按下表选择一次执行者。自动模式可能将任务和目标工作区交给任一订阅。需限定供应商时显式指定 `--vendor`。
+- `review` 和 `critique` 默认 `gpt`。选 `auto` 时按 `--author` 指定的作者选择另一家，默认作者为 GPT。对方额度不足时停止。评审在临时目录运行，差异和方案通过标准输入传入。
+- `claude-ui` 在 Antigravity 内使用 ConversationService，其他环境通过本机 agy 同步执行。`--no-wait` 仅支持 ConversationService。Claude 只接收指定的设计任务，后续页面复用 `DESIGN.md` 和样板。
 
-- `~/.config/mvai/cpa_quota.token`：`https://api.ur-zon.com/cpa-quota/api/summary` 只读 `Bearer` 令牌（供 Claude 额度回退查询；服务端 `/state/api_token.json` 仅存 `SHA-256` 哈希）。
-- `~/.config/mvai/gpt_api.key`（或 `~/.config/mvai/wenvel_api.key` / 环境变量 `MVAI_GPT_API_KEY`）：`https://api.wenvel.com/v1` GPT API 密钥，供 `mvai code`、`mvai critique` 和 `mvai review` 使用。编码需要已安装的 Codex CLI，支持通过 `MVAI_CODEX_BIN` 指定可执行文件的绝对路径。单次编码可用 `--model gpt-6.1-sol` 切换备选模型。
+## 额度与分流
+
+`mvai quota` 中 `codex` 来自 CPA，`gpt_api_gate` 单独表示 API 密钥配置情况。默认查询 `https://api.wenvel.com/cpa-quota/api/summary`。Gemini 和 Claude 优先使用 CPA 的实时摘要。摘要不可用时可回退到本机 `agy usage --json`。指定账号或设定 `MVAI_DISABLE_LOCAL_AGY_USAGE=1` 时不回退。订阅百分比按各自窗口判断，不跨套餐相加。
+
+| 条件 | 自动编码决策 |
+|---|---|
+| 两家均正常 | 优先 GPT |
+| 任一已知窗口 ≤10%，账号被阻止，仅有缓存或全部窗口未知 | 不自动选择该订阅，两家均不可选时停止 |
+| 剩余 ≤15%，按历史速度预计撑不到重置，或一次平均编码后可能进入 10% 保留区 | 优先交给正常的另一家。10 分钟内即将重置的窗口免于这一档分流 |
+| 重置时间未知，剩余 ≤30% 且预计 3 小时内用完 | 同样优先分流 |
+| Claude 任一窗口 ≤10%、缺失、不可用或只拿到缓存 | 返回退出码 20，获得用户确认后才可加 `--confirm-low-quota` |
+
+`routing.code` 和 `routing.review` 是按额度推荐的执行者和另一家评审者，`routing.ui` 仅用于明确要求的设计任务。实际登录和工具可用性见 `doctor`。已经运行的会话不会自动转移。
+
+### 本机统计
+
+`quota` 和订阅任务会采样。数据保留 30 天，默认位于 `~/.cache/mvai/usage.sqlite3`，可通过 `MVAI_CACHE_DIR` 修改。库中包含账号标识摘要、窗口、时间、剩余百分比、重置倒计时和任务类型及差值，不写令牌、账号名、提示词或代码。
+
+- `usage.<vendor>.week` 和 `5h` 分开统计。`observed_24h_pp` 汇总最近 24 小时相邻可比样本的降幅，单位为百分点。重置、额度回升或间隔超过 6 小时会切断趋势。
+- 最近 24 小时内同一连续区间至少 3 个样本且跨度满 1 小时后，按线性速度计算 `pp_per_day` 和 `exhaust_in_min`。有重置时间时才判断 `lasts_until_reset`。缺失值为 `null`。
+- `usage.<vendor>.tasks` 按同一账号和窗口的起止时间估算，重叠的已记录区间全部排除。多任务批次仅记一次 `batch`，不摊给子任务。缺少起始时间的旧成本记录不参与估算。单项编码满 3 次后均值参与分流。外部会话、采样延迟和上游取整仍会影响差值，不能当作精确计费。各任务的 `usage` 另由 AGY 返回。
+- 老版 CPA 未提供 Codex 重置时间。仓库 `cpa_quota_patch` 中的服务端补丁可将上游窗口的重置时间带入摘要。`long_window=monthly` 时兼容字段 `week_pct` 对应月窗口。
+
+Linux 用户可以启用随用户会话运行的半小时采样，要求 `~/.local/bin/mvai` 可用。
+
+```bash
+install -D -m644 systemd/mvai-quota.{service,timer} -t "$HOME/.config/systemd/user/"
+systemctl --user daemon-reload
+systemctl --user enable --now mvai-quota.timer
+systemctl --user start mvai-quota.service
+systemctl --user list-timers mvai-quota.timer
+```
+
+停止定时采样可运行 `systemctl --user disable --now mvai-quota.timer`。
+
+## 认证和配置
+
+- **GPT 订阅** 使用 `codex login` 登录 ChatGPT。模型采用 Codex 默认值，可传 `--model`。显式二进制路径使用 `MVAI_CODEX_BIN`。
+- **Gemini 和 Claude** 使用本机已登录的 `agy`。可设置 `MVAI_AGY_BIN`、`MVAI_GEMINI_MODEL` 和 `MVAI_CLAUDE_MODEL`。Gemini 默认 `gemini-4-neon-high`。
+- **CPA** 使用 `~/.config/mvai/cpa_quota.token` 或 `MVAI_QUOTA_TOKEN`。默认只读地址为 `https://api.wenvel.com/cpa-quota/api/summary`，可用 `MVAI_QUOTA_URL` 覆盖。多账号时使用 `MVAI_CODEX_ACCOUNT` 和 `MVAI_ANTIGRAVITY_ACCOUNT` 指定对应账号标题。它们只选择统计对象，请确保和本地登录一致。
+- **Wenvel API** 使用 `~/.config/mvai/gpt_api.key`、`wenvel_api.key` 或 `MVAI_GPT_API_KEY`。默认 `https://api.wenvel.com/v1`、`gpt-6.3-astra`、`high`。可设置 `MVAI_GPT_API_BASE`，API 评审还支持 `MVAI_GPT_MODEL` 和 `MVAI_GPT_REASONING_EFFORT`。密钥文件权限建议 `0600`，不入库。
+
+## 提交门禁
+
+Antigravity 会话通过 `mvai arm`、`mvai disarm` 控制，仓库也可放置 `.mvai-enforce`。默认放行。`mvai status --repo .` 查看状态。门禁启用后，敏感改动、至少两个代码文件或至少 40 行代码改动需要与暂存区匹配的 GPT 回执。Gemini 独立意见不签发、替换或重置 GPT 回执。
+
+`mvai review --staged` 首审自动生成任务 ID。修复 P0/P1、验证并重新暂存后，以 `mvai review --staged --task <task_id>` 复审。同一任务连续两轮阻塞返回 `ESCALATE_TO_HUMAN`，交由用户裁决。人工确认后可通过 `--reset-rounds` 重审。截断的差异不能获批。索引默认关闭，仅在用户为本会话明确选择后才可使用。

@@ -23,7 +23,7 @@ class CodingDispatchTests(unittest.TestCase):
                 for options, model in [([], "gpt-6.3-astra"), (["--model", "gpt-6.1-sol"], "gpt-6.1-sol")]:
                     with self.subTest(model=model):
                         with self.assertRaises(SystemExit):
-                            main(["code", "--repo", folder, *options])
+                            main(["code", "--vendor", "api", "--repo", folder, *options])
                         binary, argv, env = launch.call_args.args
                         self.assertEqual(Path(binary).resolve(), Path(sys.executable).resolve())
                         self.assertEqual(argv[argv.index("--model") + 1], model)
@@ -42,7 +42,7 @@ class CodingDispatchTests(unittest.TestCase):
             for key in ("MVAI_GPT_API_KEY", "MVAI_WENVEL_API_KEY", "MVAI_URZON_API_KEY"):
                 env.pop(key, None)
             result = subprocess.run(
-                [sys.executable, "-m", "mvai.cli", "code"], env=env,
+                [sys.executable, "-m", "mvai.cli", "code", "--vendor", "api"], env=env,
                 stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5,
             )
             self.assertNotEqual(result.returncode, 0)

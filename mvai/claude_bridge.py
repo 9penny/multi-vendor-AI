@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from mvai import workers
 from mvai.config import get_claude_model
 from mvai.quota import evaluate_claude_gate, fetch_local_antigravity_quota, fetch_quota_summary
 from mvai.repo_context import collect_claude_ui_context
@@ -52,6 +53,7 @@ def _git_status_snapshot(workspace_dir: str | None) -> dict[str, str]:
         encoding="utf-8",
         errors="replace",
         stdin=subprocess.DEVNULL,
+        timeout=30,
         check=False,
     )
     if proc.returncode != 0:
@@ -113,7 +115,7 @@ def build_claude_frontend_brief(
             "\n### Aesthetic Guardrails (Anti-AI-Slop)\n"
             "- Avoid generic purple/indigo SaaS gradients, uncalibrated heavy blur shadows, and cookie-cutter card grids.\n"
             "- Commit to crisp typographic hierarchy, WCAG AA contrast (>= 4.5:1), intentional negative space, and tactile states.\n"
-            "- End your final reply with a brief `FILES_CHANGED:` list; leave broad backend glue and full test suites to Gemini.\n"
+            "- End your final reply with a brief `FILES_CHANGED:` list; leave backend integration and full test suites to the main session.\n"
         )
     else:
         role_header = (
@@ -125,7 +127,7 @@ def build_claude_frontend_brief(
             "\n### Aesthetic Guardrails (Anti-AI-Slop)\n"
             "- Avoid generic purple/indigo SaaS gradients, uncalibrated heavy blur shadows, and cookie-cutter card grids.\n"
             "- Commit to crisp typographic hierarchy, WCAG AA contrast (>= 4.5:1), intentional negative space, and tactile states.\n"
-            "- End your final reply with a brief `FILES_CHANGED:` list; leave broad backend glue and full test suites to Gemini.\n"
+            "- End your final reply with a brief `FILES_CHANGED:` list; leave backend integration and full test suites to the main session.\n"
         )
 
     return f"{role_header}{cwd_note}{files_note}{idx_note}{closing_guard}\n### Task Brief\n{user_prompt.strip()}\n"
@@ -234,12 +236,6 @@ def dispatch_claude_ui(
     csrf_token = os.getenv("ANTIGRAVITY_CSRF_TOKEN", "").strip()
     project_id = os.getenv("ANTIGRAVITY_PROJECT_ID", "").strip()
 
-    if not ls_address or not csrf_token:
-        raise RuntimeError(
-            "ANTIGRAVITY_LS_ADDRESS / ANTIGRAVITY_CSRF_TOKEN not found in environment. "
-            "Claude ConversationService dispatch requires running inside an Antigravity session."
-        )
-
     resolved_ws = str(Path(workspace_dir).resolve()) if workspace_dir else None
     before_snap = _git_status_snapshot(resolved_ws)
     full_brief = build_claude_frontend_brief(
@@ -248,6 +244,21 @@ def dispatch_claude_ui(
         context_files=context_files,
         workspace_dir=resolved_ws,
     )
+
+    if not ls_address or not csrf_token:
+        if not wait:
+            raise RuntimeError("--no-wait requires an Antigravity ConversationService session.")
+        workspace = Path(resolved_ws or Path.cwd())
+        response = workers.agy_task(workspace, workspace, full_brief, workers.worker_model("claude", chosen_model),
+                                    None, None, timeout_sec)
+        after = _git_status_snapshot(resolved_ws)
+        return ClaudeDispatchResult(
+            status="OK", model=chosen_model, conversation_id=None, conversation_link=None,
+            summary="Claude UI task completed via agy.", response_excerpt=response[-4000:],
+            quota_5h_pct=gate.five_hour_pct if gate else None,
+            quota_week_pct=gate.weekly_pct if gate else None,
+            files_changed=sorted(p for p in before_snap.keys() | after.keys() if before_snap.get(p) != after.get(p)),
+        )
 
     create_payload: dict[str, Any] = {
         "title": f"[Claude UI · {mode}] {prompt.strip().splitlines()[0][:48]}",

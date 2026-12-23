@@ -1,13 +1,14 @@
 # multi-vendor-AI (`mvai`) — Agent Engineering Rules
 
-Lightweight quota-aware orchestrator pairing **Gemini** (primary orchestrator), **Claude Opus 5.5** (`claude-ui`), and **GPT API** (`gpt-6.3-astra` for `code`, `review`, and `critique`), plus an opt-in pre-commit review receipt gate (`hook-pre-tool`).
+MVAI routes subscription tasks to Codex or Gemini and provides Claude UI dispatch. The paid Wenvel API requires explicit `--vendor api` selection. Keep the commit-review gate opt-in.
 
 ## Module Map
 
-- `mvai/cli.py` — CLI entrypoints (`code`, `doctor`, `quota`, `status`, `arm`, `disarm`, `critique`, `review`, `claude-ui`, `hook-pre-tool`).
-- `mvai/quota.py` — Claude `10%` dual-window (`5h` & `weekly`) quota gate (`exit 20` / `QUOTA_CONFIRM_REQUIRED`) and GPT API readiness check.
-- `mvai/gpt_engine.py` — `https://api.wenvel.com/v1` (`gpt-6.3-astra`, default `reasoning_effort="high"`) structured critique/review engine with symlink-safe diff profiling.
-- `mvai/claude_bridge.py` — Scoped `DESIGN.md` anchor/component/polish/review dispatch via Antigravity `ConversationService`.
+- `mvai/cli.py` — commands and quota sampling. Prefer live CPA summaries, with local AGY fallback when applicable.
+- `mvai/routing.py` and `mvai/quota.py` — subscription history, routing, Claude quota gate and API readiness.
+- `mvai/workers.py` — subscription CLI invocation.
+- `mvai/gpt_engine.py` — structured critique and review with symlink-safe diff profiling. Gemini reviews are advisory.
+- `mvai/claude_bridge.py` — scoped UI work via Antigravity ConversationService or the local AGY CLI.
 - `mvai/repo_context.py` — Zero-overhead-when-absent target-repo intelligence extractor (`aoci.txt`/`aoci.code.txt`/`aoci.database.txt` FRAS + 1-hop `R` relations, and `.codegraph/` symbol dependents & impacted tests).
 - `mvai/hook_gate.py` & `mvai/receipts.py` — Opt-in session arming (`mvai arm` or `.mvai-enforce`), PowerShell + POSIX `git commit` command parser, and 2-round `ESCALATE_TO_HUMAN` circuit breaker.
 - `mvai/config.py` — GPT API defaults for coding and review & Claude config loaders, secret file lookup, and CWD-isolated local tool discovery (`agy`, `aoci`, `codegraph`).

@@ -6,7 +6,7 @@ MVAI routes subscription tasks to Codex or Gemini and provides Claude UI dispatc
 
 - `mvai/cli.py` — commands and quota sampling. Prefer live CPA summaries, with local AGY fallback when applicable.
 - `mvai/routing.py` and `mvai/quota.py` — subscription history, routing, Claude quota gate and API readiness.
-- `mvai/workers.py` — subscription CLI invocation.
+- `mvai/workers.py` — subscription CLI invocation. `mvai/jobs.py` manages asynchronous Gemini batches, progress and conversation resumption.
 - `mvai/gpt_engine.py` — structured critique and review with symlink-safe diff profiling. Gemini reviews are advisory.
 - `mvai/claude_bridge.py` — scoped UI work via Antigravity ConversationService or the local AGY CLI.
 - `mvai/repo_context.py` — Zero-overhead-when-absent target-repo intelligence extractor (`aoci.txt`/`aoci.code.txt`/`aoci.database.txt` FRAS + 1-hop `R` relations, and `.codegraph/` symbol dependents & impacted tests).

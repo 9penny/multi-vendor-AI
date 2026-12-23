@@ -14,6 +14,12 @@ Default to Codex as the owner of requirements, implementation, tests and deliver
 
 Use the user's chosen vendor. For explicit Gemini assignments, dispatch directly from the main session. Avoid launching GPT agents solely to relay prompts or poll Gemini. For mixed-vendor decisions inspect `mvai quota` first. CPA is the primary source. Subscription percentages refer to different budgets. Missing values are unknown. Use `mvai doctor` to check logins if needed. Use the paid Wenvel API only when explicitly requested with `--vendor api`.
 
+### Direct Gemini tasks
+
+- For independent work run `mvai gemini batch --jobs 3` with a JSON array on stdin. One example entry is `{"repo":"/absolute/isolated/worktree","prompt":"Task, constraints, expected output and acceptance checks","effort":"medium"}`. Use separate worktrees or scratch directories for parallel edits. Overlapping directories queue. Each batch checks quota once before and once after, so avoid redundant checks for each task.
+- Prefer low effort for straightforward extraction, medium for design or implementation, high for difficult comparisons and counterexamples. For one long task use `mvai gemini start --repo /abs/repo --effort medium < task.md`. Capture the returned batch and job IDs. Use `mvai gemini status ID`, `follow ID`, or `wait ID --timeout 180`. Exit 124 only ends the wait. Use `mvai gemini cancel ID` to request cancellation and verify the final state.
+- For another turn in the same workspace use `mvai gemini resume TASK_ID < followup.md` with a finished task that has a conversation ID. Check the workspace and outstanding actions after interruption. Never automatically retry unknown external effects. Verify the final files and tests before integrating. The local job cache can contain final responses for seven days. Never include credentials.
+
 ### Synchronous work
 
 - When the current session can perform the work itself, do so. For delegated implementation use `mvai code --repo /abs/repo < task.md` for budget-based selection or specify `--vendor gpt` or `--vendor gemini`. Avoid dispatching back to the same family for independent verification. Provide the expected behavior, constraints and acceptance test over stdin.

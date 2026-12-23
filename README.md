@@ -23,6 +23,39 @@ mvai claude-ui --mode anchor --workspace . \
 - `review` 和 `critique` 默认 `gpt`。选 `auto` 时按 `--author` 指定的作者选择另一家，默认作者为 GPT。对方额度不足时停止。评审在临时目录运行，差异和方案通过标准输入传入。
 - `claude-ui` 在 Antigravity 内使用 ConversationService，其他环境通过本机 agy 同步执行。`--no-wait` 仅支持 ConversationService。Claude 只接收指定的设计任务，后续页面复用 `DESIGN.md` 和样板。
 
+## 直接调度多个 Gemini
+
+需要分工时，在主会话一次提交一批任务。每项使用本机登录的 AGY 订阅。普通短任务仍可用同步的 `mvai code`。以下示例创建两个临时目录，不会修改业务仓。
+
+```bash
+work=$(mktemp -d)
+mkdir "$work/design" "$work/test"
+mvai gemini batch --jobs 2 <<JSON
+[
+  {"repo":"$work/design","effort":"medium","prompt":"为离线编辑器设计可取消的导出流程，写入 design.md。"},
+  {"repo":"$work/test","effort":"high","prompt":"为离线导出任务设计中断恢复实验，用 Python 标准库实现并验证。"}
+]
+JSON
+```
+
+返回的 `batch` 是批次号，`jobs` 是按输入顺序排列的任务号。下列命令中的 `ID` 可替换为其中任意一个，续接只接受单个任务号。
+
+```bash
+mvai gemini list                              # 最近 100 个任务，不显示正文
+mvai gemini status ID                         # 当前步骤、状态及已完成的结果
+mvai gemini follow ID                         # 回放并跟踪步骤，最后输出结果数组
+mvai gemini wait ID --timeout 180             # 等待 180 秒，超时仅停止等待
+mvai gemini cancel ID                         # 请求取消，随后用 status 或 wait 核实
+mvai gemini start --repo . --effort low < task.md
+mvai gemini resume TASK_ID < followup.md      # 继续原 AGY 会话，返回新的任务号
+```
+
+- 每批 1 至 64 项，默认同时运行 3 项。`--jobs` 限制本批并发，`MVAI_GEMINI_LIMIT` 限制同一缓存下的并发，默认 3，允许 1 至 32。同一路径或上下级目录排队。并行编辑请用独立工作树或副本，核对结果后再集成。同步命令和另起的 AGY 进程不参与此限制。
+- `--effort` 支持 `low`、`medium`、`high`、`xhigh`。简单摘录用 low，独立设计和常规实现用 medium，复杂分析或反例用 high。异步默认 medium。可在单项中指定 `model` 和 `effort`，显式强度同步替换模型名末尾的强度。续接默认沿用原工作区、模型和强度。续接回到同一会话的最新状态，无法回到早前轮次的快照。
+- 提交成功表示已排队。每批在启动和结束时各取一次额度，遇到保留区、停用、仅缓存或额度未知时不会启动新批次。任务在独立 AGY 进程中运行，不转付费 API。单个任务运行超时默认 1800 秒，在提交时用 `--timeout` 调整。取消和超时停止本机进程，已写文件、已发送请求和消耗不会撤销。中断后先核对工作区，按需续接有会话号的任务，避免自动重做。
+- `wait` 和 `follow` 全部成功返回 0，有失败、取消或运行超时返回 1，等待超时返回 124。步骤事件只含阶段、类型和状态。后台进程超过 180 秒无心跳时，后续查询标记为 `interrupted`。
+- `MVAI_CACHE_DIR` 下的 `gemini/jobs.sqlite3` 保存任务编号、工作目录、模型、状态、AGY 会话号、步骤、用量与最终回复，完成 7 天后下次访问清理。最终回复可能包含工作内容。提示经匿名临时文件与标准输入传递，任务库不单独记录提示、工具参数或推理正文。AGY 自身的会话记录由 AGY 管理。
+
 ## 额度与分流
 
 `mvai quota` 中 `codex` 来自 CPA，`gpt_api_gate` 单独表示 API 密钥配置情况。默认查询 `https://api.wenvel.com/cpa-quota/api/summary`。Gemini 和 Claude 优先使用 CPA 的实时摘要。摘要不可用时可回退到本机 `agy usage --json`。指定账号或设定 `MVAI_DISABLE_LOCAL_AGY_USAGE=1` 时不回退。订阅百分比按各自窗口判断，不跨套餐相加。

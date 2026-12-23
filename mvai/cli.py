@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from mvai import routing, workers
+from mvai import jobs, routing, workers
 from mvai.claude_bridge import dispatch_claude_ui
 from mvai.config import (
     DEFAULT_CODING_MODEL,
@@ -262,7 +262,7 @@ def cmd_code(args: argparse.Namespace) -> int:
     vendor, before = _select(args)
     if not args.effort:
         suffix = (args.model or "").rsplit("-", 1)[-1]
-        args.effort = suffix if vendor == "gemini" and suffix in ("low", "medium", "high", "xhigh") else "high"
+        args.effort = suffix if vendor == "gemini" and suffix in jobs.EFFORTS else "high"
     if vendor != "api":
         prompt = sys.stdin.read()
         if not prompt.strip():
@@ -377,6 +377,7 @@ def build_parser() -> argparse.ArgumentParser:
         description="Quota-aware GPT, Gemini and Claude orchestration",
     )
     sub = p.add_subparsers(dest="cmd", required=True)
+    jobs.register(sub)
 
     p_doc = sub.add_parser("doctor", help="Check quota endpoint, GPT API config, and Antigravity bridge health")
     p_doc.set_defaults(func=cmd_doctor)
